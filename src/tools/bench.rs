@@ -7,8 +7,10 @@ use crate::chess::{Board, Game};
 use crate::search::{Limits, StopFlag, TranspositionTable, Worker};
 
 /// Depth each position is searched to when `bench` is given no depth. Chosen so that a
-/// release build takes a few seconds.
-pub const DEFAULT_DEPTH: u32 = 8;
+/// release build takes over a second (about 1.3 s): long enough for a steady NPS reading,
+/// and deep enough that, as in games, the upper plies lie above the depths where reverse
+/// futility pruning, futility pruning and late move pruning apply.
+pub const DEFAULT_DEPTH: u32 = 13;
 
 /// Hash size in MB that Bench gives each position, so that the **Bench signature** does
 /// not depend on the `Hash` option.
