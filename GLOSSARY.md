@@ -145,7 +145,7 @@ A move at a node other than the TT move and the **Killer moves**: any **Noisy mo
 _Avoid_: LMR (in prose)
 
 **Reverse futility pruning**:
-**Pruning** a shallow node off the principal variation, not in check, whose static evaluation exceeds beta by a margin that grows with depth: the node returns its static evaluation without searching its moves. It is not tried when beta is a mate score.
+**Pruning** a shallow node off the principal variation, not in check, whose static evaluation exceeds beta by a margin that grows with depth: the node returns its static evaluation without searching its moves. The static evaluation is first refined by the node's transposition table entry, whose score replaces it when the entry's bound shows the true score lies beyond it, or is exact, and is not a mate score. It is not tried when beta is a mate score.
 _Avoid_: Static null-move pruning, RFP (in prose)
 
 **Futility pruning**:

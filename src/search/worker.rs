@@ -343,7 +343,7 @@ impl Worker {
             return score;
         }
         let static_eval = self.record_static_eval(board, ply, in_check, tt_entry);
-        if let Some(score) = self.eval_cutoff(board, node, depth, ply, window) {
+        if let Some(score) = self.eval_cutoff(board, node, depth, ply, window, tt_entry) {
             return score;
         }
         let tt_move = tt_move(board, tt_entry);
@@ -498,8 +498,10 @@ impl Worker {
     /// plies deep and searched with `window`, without searching its moves, if its static
     /// evaluation stands far enough above beta: either the static evaluation itself, as
     /// [`reverse_futility_prunes`] describes, or the score of a null-move search, as
-    /// [`Worker::null_move_cutoff`] describes. A node in check has no static evaluation
-    /// and is never cut off.
+    /// [`Worker::null_move_cutoff`] describes. Reverse futility pruning tests the static
+    /// evaluation refined by the node's transposition table `tt_entry`, as
+    /// [`refined_eval`] describes, and returns that. A node in check has no static
+    /// evaluation and is never cut off.
     fn eval_cutoff(
         &mut self,
         board: &Board,
@@ -507,12 +509,14 @@ impl Worker {
         depth: u32,
         ply: usize,
         window: Window,
+        tt_entry: Option<Entry>,
     ) -> Option<i32> {
         let eval = self.stack[ply].static_eval?;
         let earlier = ply.checked_sub(2).and_then(|up| self.stack[up].static_eval);
         let improving = is_improving(eval, earlier);
-        if reverse_futility_prunes(node, depth, eval, improving, window.beta()) {
-            return Some(eval);
+        let refined = refined_eval(eval, tt_entry);
+        if reverse_futility_prunes(node, depth, refined, improving, window.beta()) {
+            return Some(refined);
         }
         self.null_move_cutoff(board, node, depth, ply, window)
     }
@@ -799,9 +803,9 @@ impl Worker {
     }
 }
 
-/// Reports whether a node of kind `node`, `depth` plies deep with static evaluation `eval`,
-/// stands so far above `beta` that it may return `eval` without searching (reverse
-/// futility pruning).
+/// Reports whether a node of kind `node`, `depth` plies deep with evaluation `eval`, stands
+/// so far above `beta` that it may return `eval` without searching (reverse futility
+/// pruning). The caller passes the static evaluation refined as [`refined_eval`] describes.
 ///
 /// The margin is [`RFP_MARGIN`] per ply of depth, less one ply when the node is
 /// `improving`, as [`is_improving`] describes: a rising evaluation is likelier to hold up
@@ -816,6 +820,24 @@ fn reverse_futility_prunes(node: Node, depth: u32, eval: i32, improving: bool, b
         && depth <= RFP_MAX_DEPTH
         && !score::is_mate(beta)
         && eval - RFP_MARGIN.get() * margin_plies as i32 >= beta
+}
+
+/// The evaluation reverse futility pruning tests for a node whose static evaluation is
+/// `eval`, refined by the searched score in its transposition table `entry`: the score
+/// replaces `eval` when its bound says the true score lies beyond `eval` on the score's
+/// side, or when it is exact. A mate score never does: a static estimate must not carry
+/// an unproven mate into the pruning test or the score it returns.
+fn refined_eval(eval: i32, entry: Option<Entry>) -> i32 {
+    let Some(Entry { score, bound, .. }) = entry.filter(|entry| !score::is_mate(entry.score))
+    else {
+        return eval;
+    };
+    let refines = match bound {
+        Bound::Lower => score > eval,
+        Bound::Upper => score < eval,
+        Bound::Exact => true,
+    };
+    if refines { score } else { eval }
 }
 
 /// Reports whether a node whose static evaluation is `eval` is improving: its evaluation
@@ -1094,6 +1116,57 @@ mod tests {
         };
         assert!(before < SOFT_NODES, "reports {reports:?}");
         assert!(last >= SOFT_NODES, "reports {reports:?}");
+    }
+
+    /// A transposition table entry holding `score` with `bound`.
+    fn entry_with(score: i32, bound: Bound) -> Entry {
+        Entry {
+            mv: None,
+            score,
+            eval: Some(0),
+            depth: 5,
+            bound,
+        }
+    }
+
+    #[test]
+    fn a_lower_bound_above_the_eval_refines_it() {
+        assert_eq!(refined_eval(10, Some(entry_with(50, Bound::Lower))), 50);
+    }
+
+    #[test]
+    fn a_lower_bound_below_the_eval_leaves_it() {
+        assert_eq!(refined_eval(10, Some(entry_with(-30, Bound::Lower))), 10);
+    }
+
+    #[test]
+    fn an_upper_bound_below_the_eval_refines_it() {
+        assert_eq!(refined_eval(10, Some(entry_with(-30, Bound::Upper))), -30);
+    }
+
+    #[test]
+    fn an_upper_bound_above_the_eval_leaves_it() {
+        assert_eq!(refined_eval(10, Some(entry_with(50, Bound::Upper))), 10);
+    }
+
+    #[test]
+    fn an_exact_score_refines_the_eval() {
+        assert_eq!(refined_eval(10, Some(entry_with(50, Bound::Exact))), 50);
+        assert_eq!(refined_eval(10, Some(entry_with(-30, Bound::Exact))), -30);
+    }
+
+    #[test]
+    fn a_mate_score_never_refines_the_eval() {
+        let mated = score::mated_in(6);
+        assert_eq!(refined_eval(10, Some(entry_with(-mated, Bound::Lower))), 10);
+        assert_eq!(refined_eval(10, Some(entry_with(mated, Bound::Upper))), 10);
+        assert_eq!(refined_eval(10, Some(entry_with(-mated, Bound::Exact))), 10);
+        assert_eq!(refined_eval(10, Some(entry_with(mated, Bound::Exact))), 10);
+    }
+
+    #[test]
+    fn with_no_entry_the_eval_stands() {
+        assert_eq!(refined_eval(10, None), 10);
     }
 
     #[test]
