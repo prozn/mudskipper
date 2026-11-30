@@ -131,7 +131,9 @@ fn nodes_at_depth_in(engine: &mut Engine, position: &str, depth: u32) -> u64 {
 
 #[test]
 fn setting_a_search_parameter_changes_the_search_until_it_is_restored() {
-    const DEPTH: u32 = 8;
+    // Since reverse futility pruning gained its improving term (#107), NMP_DEPTH_REDUCTION
+    // at its minimum no longer changes the node count in POSITION at depth 8.
+    const DEPTH: u32 = 9;
     let mut engine = Engine::start();
     for (name, default, min, _) in all_params() {
         let position = position_for(name);

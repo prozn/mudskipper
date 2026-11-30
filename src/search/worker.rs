@@ -509,7 +509,9 @@ impl Worker {
         window: Window,
     ) -> Option<i32> {
         let eval = self.stack[ply].static_eval?;
-        if reverse_futility_prunes(node, depth, eval, window.beta()) {
+        let earlier = ply.checked_sub(2).and_then(|up| self.stack[up].static_eval);
+        let improving = is_improving(eval, earlier);
+        if reverse_futility_prunes(node, depth, eval, improving, window.beta()) {
             return Some(eval);
         }
         self.null_move_cutoff(board, node, depth, ply, window)
@@ -801,14 +803,27 @@ impl Worker {
 /// stands so far above `beta` that it may return `eval` without searching (reverse
 /// futility pruning).
 ///
+/// The margin is [`RFP_MARGIN`] per ply of depth, less one ply when the node is
+/// `improving`, as [`is_improving`] describes: a rising evaluation is likelier to hold up
+/// under search, so it needs less to spare.
+///
 /// Only nodes off the principal variation, out of check (which the caller rules out by
 /// having a static evaluation) and at most [`RFP_MAX_DEPTH`] deep are pruned, and never
 /// when `beta` is a mate score, which a static evaluation cannot prove.
-fn reverse_futility_prunes(node: Node, depth: u32, eval: i32, beta: i32) -> bool {
+fn reverse_futility_prunes(node: Node, depth: u32, eval: i32, improving: bool, beta: i32) -> bool {
+    let margin_plies = depth.saturating_sub(u32::from(improving));
     node == Node::NonPv
         && depth <= RFP_MAX_DEPTH
         && !score::is_mate(beta)
-        && eval - RFP_MARGIN.get() * depth as i32 >= beta
+        && eval - RFP_MARGIN.get() * margin_plies as i32 >= beta
+}
+
+/// Reports whether a node whose static evaluation is `eval` is improving: its evaluation
+/// has risen since `earlier`, that of the node two plies up, where the same side was to
+/// move. A node in check has no static evaluation, so a node whose ancestor two plies up
+/// was in check, or that has none, as at the root and the ply below it, is not improving.
+fn is_improving(eval: i32, earlier: Option<i32>) -> bool {
+    earlier.is_some_and(|earlier| eval > earlier)
 }
 
 /// Reports whether a late move that reached `child` as the `move_number`th legal move
@@ -1079,6 +1094,33 @@ mod tests {
         };
         assert!(before < SOFT_NODES, "reports {reports:?}");
         assert!(last >= SOFT_NODES, "reports {reports:?}");
+    }
+
+    #[test]
+    fn a_node_improves_only_on_a_higher_eval_than_two_plies_up() {
+        assert!(is_improving(30, Some(10)));
+        assert!(!is_improving(10, Some(10)));
+        assert!(!is_improving(-20, Some(10)));
+    }
+
+    #[test]
+    fn a_node_with_no_eval_two_plies_up_is_not_improving() {
+        assert!(!is_improving(10, None));
+    }
+
+    #[test]
+    fn reverse_futility_margin_is_a_ply_smaller_when_improving() {
+        // RFP_MARGIN is 49: 147 at depth 3, or 98 when improving.
+        assert!(reverse_futility_prunes(Node::NonPv, 3, 147, false, 0));
+        assert!(!reverse_futility_prunes(Node::NonPv, 3, 146, false, 0));
+        assert!(reverse_futility_prunes(Node::NonPv, 3, 98, true, 0));
+        assert!(!reverse_futility_prunes(Node::NonPv, 3, 97, true, 0));
+    }
+
+    #[test]
+    fn an_improving_node_one_ply_deep_prunes_at_beta() {
+        assert!(reverse_futility_prunes(Node::NonPv, 1, 0, true, 0));
+        assert!(!reverse_futility_prunes(Node::Pv, 1, 0, true, 0));
     }
 
     #[test]
