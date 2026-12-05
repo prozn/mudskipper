@@ -105,7 +105,7 @@ search_params! {
     /// The margin per ply of depth by which the static evaluation must clear beta for
     /// reverse futility pruning, in centipawns, tuned by SPSA with the network (#84). A
     /// smaller margin prunes more nodes but misses more threats.
-    RFP_MARGIN: 49, 40..=160, c_end 8;
+    RFP_MARGIN: 49, 20..=160, c_end 7;
 
     /// The margin, in centipawns, a quiet move is allowed to gain over the static
     /// evaluation at any depth for futility pruning, tuned by SPSA (#84). A smaller margin

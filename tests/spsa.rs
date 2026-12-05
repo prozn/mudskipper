@@ -132,7 +132,7 @@ fn spsa_prints_one_openbench_line_per_search_parameter_matching_uci() {
 #[test]
 fn spsa_prints_each_search_parameter_step_size() {
     const C_END: [(&str, f64); 29] = [
-        ("RFP_MARGIN", 8.0),
+        ("RFP_MARGIN", 7.0),
         ("FP_BASE_MARGIN", 12.0),
         ("FP_DEPTH_MARGIN", 7.0),
         ("SEE_PRUNING_DEPTH_MARGIN", 8.0),

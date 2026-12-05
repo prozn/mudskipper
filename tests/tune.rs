@@ -10,7 +10,7 @@ use common::Engine;
 /// Group A, as #94 lists it, with the defaults tuned in #84 (`SEE_PRUNING_HISTORY_DIVISOR`
 /// re-tuned with group C): name, default, min and max.
 const GROUP_A: [(&str, i32, i32, i32); 6] = [
-    ("RFP_MARGIN", 49, 40, 160),
+    ("RFP_MARGIN", 49, 20, 160),
     ("FP_BASE_MARGIN", 104, 20, 250),
     ("FP_DEPTH_MARGIN", 59, 20, 160),
     ("SEE_PRUNING_DEPTH_MARGIN", 88, 30, 180),
