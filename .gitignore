@@ -25,3 +25,11 @@ rustc-ice-*.txt
 
 # Network files, fetched by `make net` (ADR-0004)
 /networks/
+
+# Binaries the makefiles build (`make EXE=<name>`): mudskipper by default at the root, and
+# whatever EXE names in openbench/*, where only the makefiles and scripts are sources.
+/mudskipper
+*.exe
+/openbench/*/*
+!/openbench/*/Makefile
+!/openbench/*/*.py
