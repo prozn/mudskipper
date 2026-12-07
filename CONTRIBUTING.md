@@ -248,7 +248,7 @@ groups by three rules:
 
 | Group | Search parameters | Purpose and when to run |
 |---|---|---|
-| A: evaluation margins | `RFP_MARGIN`, `FP_BASE_MARGIN`, `FP_DEPTH_MARGIN`, `SEE_PRUNING_DEPTH_MARGIN`, `ASPIRATION_DELTA` | Margins measured in evaluation units. Tuned in #84, which also held `SEE_PRUNING_HISTORY_DIVISOR`, now in C. Re-run after each new **Network** (next: **Generation** 2, #86), and for #107's `RFP_MARGIN` re-tune. |
+| A: evaluation margins | `RFP_MARGIN`, `FP_BASE_MARGIN`, `FP_DEPTH_MARGIN`, `SEE_PRUNING_DEPTH_MARGIN`, `ASPIRATION_DELTA` | Margins measured in evaluation units. Tuned in #84, which also held `SEE_PRUNING_HISTORY_DIVISOR`, now in C, and again in #107 after reverse futility pruning gained its improving term and TT score (SPSA run 17). Re-run after each new **Network** (next: **Generation** 2, #86). |
 | B: reductions and ordering | `QUIET_LMR_BASE`, `QUIET_LMR_DIVISOR`, `NOISY_LMR_BASE`, `NOISY_LMR_DIVISOR`, `VICTIM_WEIGHT`, `PROMOTION_DIVISOR` | The shape of the reduction tables and noisy move ordering. Tuned in #97, which also held the shared history bonus parameters that #98 split into group C, and `HISTORY_DIVISOR`, now in C. Re-run after a change to how late moves are reduced or noisy moves are ordered. |
 | C: history shape | `QUIET_BONUS_PER_PLY`, `QUIET_BONUS_OFFSET`, `QUIET_MAX_BONUS`, `QUIET_MALUS_PER_PLY`, `QUIET_MALUS_OFFSET`, `QUIET_MAX_MALUS`, `NOISY_BONUS_PER_PLY`, `NOISY_BONUS_OFFSET`, `NOISY_MAX_BONUS`, `NOISY_MALUS_PER_PLY`, `NOISY_MALUS_OFFSET`, `NOISY_MAX_MALUS`, `HISTORY_DIVISOR`, `SEE_PRUNING_HISTORY_DIVISOR`, `NMP_BASE_REDUCTION`, `NMP_DEPTH_REDUCTION`, `LMP_BASE_MOVES`, `LMP_DEPTH_MOVES` | How history is built and how much it counts. Tuned once after #98 and #92 (SPSA run 9). The two divisors belong here because both divide history, and once bonus and malus differ the typical history values move. The null-move reduction and late move pruning count terms, rewritten in finer units by #92, share the group rather than wait for one of their own. Re-run after a change to how history is updated or used. |
 | D: integer thresholds | `RFP_MAX_DEPTH`, `FP_MAX_DEPTH`, `LMP_MAX_DEPTH`, `NMP_MIN_DEPTH`, `LMR_MIN_DEPTH`, `IIR_MIN_DEPTH`, `ASPIRATION_MIN_DEPTH`, `LMR_FULL_DEPTH_MOVES`, once #108 adds them | Depth limits and a move count, compared against whole numbers. Alone, at C_end 0.5 (the smallest C OpenBench uses for an integer, not 1/20 of the range), so that a parameter that swings spoils only its own run. After C. |
@@ -270,8 +270,8 @@ make -C openbench/tune EXE=mudskipper-tune
 ```
 
 ```text
-RFP_MARGIN, int, 49, 20, 160, 7, 0.002
-FP_BASE_MARGIN, int, 104, 20, 250, 12, 0.002
+RFP_MARGIN, int, 43, 20, 160, 7, 0.002
+FP_BASE_MARGIN, int, 92, 20, 250, 12, 0.002
 ...
 ```
 
