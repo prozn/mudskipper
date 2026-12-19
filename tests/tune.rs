@@ -60,14 +60,28 @@ const NMP_AND_LMP: [(&str, i32, i32, i32); 4] = [
     ("LMP_DEPTH_MOVES", 61, 25, 150),
 ];
 
-/// Every **Search parameter**: group A, group B, the history bonus and malus, then the
-/// null-move reduction and late move pruning count.
-fn all_params() -> impl Iterator<Item = (&'static str, i32, i32, i32)> {
+/// Group T, the time management constants #99 made **Search parameters**, the shares
+/// in per cent: name, default, min and max. They don't touch a search to a fixed depth.
+const TIME_MANAGEMENT: [(&str, i32, i32, i32); 4] = [
+    ("DEFAULT_MOVES_TO_GO", 30, 10, 60),
+    ("INCREMENT_PERCENT", 75, 25, 125),
+    ("OVERRUN_PERCENT", 300, 100, 600),
+    ("CEILING_PERCENT", 75, 30, 90),
+];
+
+/// The **Search parameters** that shape the search itself: group A, group B, the history
+/// bonus and malus, then the null-move reduction and late move pruning count.
+fn tree_params() -> impl Iterator<Item = (&'static str, i32, i32, i32)> {
     GROUP_A
         .into_iter()
         .chain(GROUP_B)
         .chain(HISTORY_BONUS_AND_MALUS)
         .chain(NMP_AND_LMP)
+}
+
+/// Every **Search parameter**: those that shape the search, then time management.
+fn all_params() -> impl Iterator<Item = (&'static str, i32, i32, i32)> {
+    tree_params().chain(TIME_MANAGEMENT)
 }
 
 #[test]
@@ -85,8 +99,8 @@ fn uci_lists_each_search_parameter_as_a_spin_option() {
     }
 }
 
-/// A middlegame where every **Search parameter** but `PROMOTION_DIVISOR` matters within a
-/// shallow search.
+/// A middlegame where every **Search parameter** that shapes the search, but
+/// `PROMOTION_DIVISOR`, matters within a shallow search.
 const POSITION: &str =
     "position fen r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N2N2/PP2BPPP/R2QKB1R w KQ - 0 8";
 
@@ -136,7 +150,7 @@ fn setting_a_search_parameter_changes_the_search_until_it_is_restored() {
     // at its minimum no longer changes the node count in POSITION at depth 8.
     const DEPTH: u32 = 9;
     let mut engine = Engine::start();
-    for (name, default, min, _) in all_params() {
+    for (name, default, min, _) in tree_params() {
         let position = position_for(name);
         let baseline = nodes_at_depth_in(&mut engine, position, DEPTH);
         engine.send(&format!("setoption name {name} value {min}"));
