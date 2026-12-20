@@ -210,17 +210,17 @@ mod tests {
     }
 
     /// Reads the clock through the live **Search parameters**: at their defaults, the
-    /// hand-picked limits, and in the **Tune build**, whatever they are set to. One test,
+    /// limits tuned in #99, and in the **Tune build**, whatever they are set to. One test,
     /// so that no other test reads the parameters while they are changed.
     #[test]
     fn clock_reads_the_time_parameters() {
         let clock = Clock {
-            time: secs(60),
+            time: secs(66),
             increment: secs(1),
             moves_to_go: None,
         };
         let limit = TimeLimit::clock(clock, NO_OVERHEAD);
-        assert_eq!((limit.soft, limit.hard), (millis(2_750), millis(8_250)));
+        assert_eq!((limit.soft, limit.hard), (millis(2_760), millis(9_246)));
 
         #[cfg(feature = "tune")]
         {
@@ -237,7 +237,7 @@ mod tests {
             for (param, _) in params {
                 param.set(param.default);
             }
-            assert_eq!((tuned.soft, tuned.hard), (millis(3_500), millis(8_750)));
+            assert_eq!((tuned.soft, tuned.hard), (millis(3_800), millis(9_500)));
         }
     }
 }

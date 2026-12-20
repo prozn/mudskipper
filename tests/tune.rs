@@ -61,12 +61,12 @@ const NMP_AND_LMP: [(&str, i32, i32, i32); 4] = [
 ];
 
 /// Group T, the time management constants #99 made **Search parameters**, the shares
-/// in per cent: name, default, min and max. They don't touch a search to a fixed depth.
+/// in per cent, with the defaults tuned in #99: name, default, min and max. They don't touch a search to a fixed depth.
 const TIME_MANAGEMENT: [(&str, i32, i32, i32); 4] = [
-    ("DEFAULT_MOVES_TO_GO", 30, 10, 60),
-    ("INCREMENT_PERCENT", 75, 25, 125),
-    ("OVERRUN_PERCENT", 300, 100, 600),
-    ("CEILING_PERCENT", 75, 30, 90),
+    ("DEFAULT_MOVES_TO_GO", 33, 10, 60),
+    ("INCREMENT_PERCENT", 76, 25, 125),
+    ("OVERRUN_PERCENT", 335, 100, 600),
+    ("CEILING_PERCENT", 73, 30, 90),
 ];
 
 /// The **Search parameters** that shape the search itself: group A, group B, the history
