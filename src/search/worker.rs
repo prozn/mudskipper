@@ -6,9 +6,10 @@ use super::MAX_PLY;
 use super::history::{History, Killers};
 use super::ordering::MovePicker;
 use super::params::{
-    ASPIRATION_DELTA, FP_BASE_MARGIN, FP_DEPTH_MARGIN, LMP_BASE_MOVES, LMP_DEPTH_MOVES,
-    NMP_BASE_REDUCTION, NMP_DEPTH_REDUCTION, RFP_MARGIN, SEE_PRUNING_DEPTH_MARGIN,
-    SEE_PRUNING_HISTORY_DIVISOR,
+    ASPIRATION_DELTA, ASPIRATION_MIN_DEPTH, FP_BASE_MARGIN, FP_DEPTH_MARGIN, FP_MAX_DEPTH,
+    IIR_MIN_DEPTH, LMP_BASE_MOVES, LMP_DEPTH_MOVES, LMP_MAX_DEPTH, LMR_FULL_DEPTH_MOVES,
+    LMR_MIN_DEPTH, NMP_BASE_REDUCTION, NMP_DEPTH_REDUCTION, NMP_MIN_DEPTH, RFP_MARGIN,
+    RFP_MAX_DEPTH, SEE_PRUNING_DEPTH_MARGIN, SEE_PRUNING_HISTORY_DIVISOR,
 };
 use super::reduction::{LateMove, Reductions};
 use super::score::{self, DRAW, INFINITY, Score};
@@ -26,55 +27,6 @@ const MAX_DEPTH: u32 = MAX_PLY as u32 - 1;
 /// Nodes searched between checks of the stop flag and the clock, so that a stop takes
 /// effect within about a millisecond without the cost of checking at every node.
 const CHECK_INTERVAL: u64 = 1024;
-
-/// Shallowest depth at which a node with no transposition table move is searched one ply
-/// shallower (internal iterative reduction), the threshold common among open-source
-/// engines at a similar stage. Lowering it reduces more nodes, trading accuracy for depth.
-const IIR_MIN_DEPTH: u32 = 4;
-
-/// Shallowest iteration that searches the root inside an aspiration window rather than
-/// with the full window, the threshold common among open-source engines at a similar
-/// stage. Shallower iterations' scores swing too much between depths to aim at; lowering
-/// it risks more re-searches, raising it searches more iterations with the full window.
-const ASPIRATION_MIN_DEPTH: u32 = 4;
-
-/// Shallowest depth at which null-move pruning is tried, the threshold common among
-/// open-source engines at a similar stage. Lowering it prunes more shallow nodes, where
-/// the reduced search is little more than quiescence.
-const NMP_MIN_DEPTH: u32 = 3;
-
-/// Shallowest depth at which late moves are reduced, the threshold common among
-/// open-source engines at a similar stage. Below it the reduced search would be little
-/// more than quiescence.
-const LMR_MIN_DEPTH: u32 = 3;
-
-// A reduction capped at depth - 2 must not underflow.
-const _: () = assert!(LMR_MIN_DEPTH >= 2, "LMR_MIN_DEPTH must be at least 2");
-
-/// The number of legal moves searched at each node before later moves are reduced,
-/// as common among open-source engines at a similar stage. Raising it searches more moves
-/// at full depth.
-const LMR_FULL_DEPTH_MOVES: u32 = 3;
-
-/// Deepest depth at which a node may return its static evaluation without searching
-/// (reverse futility pruning), within the range of 6 to 8 common among open-source engines
-/// at a similar stage. Raising it prunes deeper nodes, where the static evaluation is a
-/// poorer guide to the searched score.
-const RFP_MAX_DEPTH: u32 = 7;
-
-/// Deepest depth at which quiet moves are skipped when the static evaluation is too far
-/// below alpha for them to reach it (futility pruning), within the range common among
-/// open-source engines at a similar stage.
-const FP_MAX_DEPTH: u32 = 6;
-
-/// Deepest depth at which quiet moves are skipped once enough moves have been searched
-/// (late move pruning), within the range common among open-source engines at a similar
-/// stage.
-const LMP_MAX_DEPTH: u32 = 8;
-
-/// Deepest depth at which a noisy move is skipped when it loses too much material by
-/// static exchange evaluation (SEE pruning), the same as [`FP_MAX_DEPTH`].
-const SEE_PRUNING_MAX_DEPTH: u32 = FP_MAX_DEPTH;
 
 /// The fractions of a ply [`NMP_BASE_REDUCTION`] and [`NMP_DEPTH_REDUCTION`] are written
 /// in, fine enough that SPSA's smallest step changes the reduction at only a few depths.
@@ -258,7 +210,9 @@ impl Worker {
     fn search_root(&mut self, board: &Board, depth: u32, previous: Option<i32>) -> i32 {
         let mut delta = ASPIRATION_DELTA.get();
         let mut window = match previous {
-            Some(previous) if depth >= ASPIRATION_MIN_DEPTH => Window::aspiration(previous, delta),
+            Some(previous) if depth >= ASPIRATION_MIN_DEPTH.get() as u32 => {
+                Window::aspiration(previous, delta)
+            }
             _ => Window::FULL,
         };
         loop {
@@ -347,7 +301,7 @@ impl Worker {
             return score;
         }
         let tt_move = tt_move(board, tt_entry);
-        if tt_move.is_none() && depth >= IIR_MIN_DEPTH {
+        if tt_move.is_none() && depth >= IIR_MIN_DEPTH.get() as u32 {
             depth -= 1;
         }
 
@@ -544,7 +498,7 @@ impl Worker {
         if node == Node::Pv
             || frame.static_eval.is_none_or(|eval| eval < beta)
             || score::is_mate(beta)
-            || depth < NMP_MIN_DEPTH
+            || depth < NMP_MIN_DEPTH.get() as u32
             || frame.null_ply == Some(ply)
             || !board.has_non_pawn_material(board.side_to_move())
         {
@@ -817,7 +771,7 @@ impl Worker {
 fn reverse_futility_prunes(node: Node, depth: u32, eval: i32, improving: bool, beta: i32) -> bool {
     let margin_plies = depth.saturating_sub(u32::from(improving));
     node == Node::NonPv
-        && depth <= RFP_MAX_DEPTH
+        && depth <= RFP_MAX_DEPTH.get() as u32
         && !score::is_mate(beta)
         && eval - RFP_MARGIN.get() * margin_plies as i32 >= beta
 }
@@ -853,7 +807,9 @@ fn is_improving(eval: i32, earlier: Option<i32>) -> bool {
 /// reduction): only from [`LMR_MIN_DEPTH`] on, after the first [`LMR_FULL_DEPTH_MOVES`],
 /// and when it does not give check. The attack test for check comes last, as the costliest.
 fn is_reducible(child: &Board, depth: u32, move_number: u32) -> bool {
-    depth >= LMR_MIN_DEPTH && move_number > LMR_FULL_DEPTH_MOVES && !child.in_check()
+    depth >= LMR_MIN_DEPTH.get() as u32
+        && move_number > LMR_FULL_DEPTH_MOVES.get() as u32
+        && !child.in_check()
 }
 
 /// Returns the static evaluation `static_eval` of a node of kind `node` if moves may be
@@ -892,9 +848,9 @@ fn prunes_quiet(
     let Some(eval) = pruning_eval(node, static_eval, best) else {
         return false;
     };
-    let futile = depth <= FP_MAX_DEPTH
+    let futile = depth <= FP_MAX_DEPTH.get() as u32
         && eval + FP_BASE_MARGIN.get() + FP_DEPTH_MARGIN.get() * depth as i32 <= window.alpha();
-    let late = depth <= LMP_MAX_DEPTH && legal_moves >= late_move_pruning_count(depth);
+    let late = depth <= LMP_MAX_DEPTH.get() as u32 && legal_moves >= late_move_pruning_count(depth);
     futile || late
 }
 
@@ -921,7 +877,7 @@ fn late_move_pruning_count(depth: u32) -> u32 {
 /// far (SEE pruning).
 ///
 /// Noisy moves are skipped only where [`pruning_eval`] allows pruning, at most
-/// [`SEE_PRUNING_MAX_DEPTH`] deep, when static exchange evaluation falls below the
+/// [`FP_MAX_DEPTH`] deep, when static exchange evaluation falls below the
 /// [`see_pruning_threshold`] for the depth and the move's noisy history in `history`.
 fn prunes_noisy(
     board: &Board,
@@ -933,7 +889,7 @@ fn prunes_noisy(
     history: &History,
 ) -> bool {
     mv.is_noisy()
-        && depth <= SEE_PRUNING_MAX_DEPTH
+        && depth <= FP_MAX_DEPTH.get() as u32
         && pruning_eval(node, static_eval, best).is_some()
         && !board.see_ge(
             mv,
