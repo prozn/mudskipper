@@ -126,12 +126,13 @@ fn spsa_prints_one_openbench_line_per_search_parameter_matching_uci() {
 }
 
 /// The step sizes of group A, group B, the history bonus and malus split by #98, as #94
-/// lists them, and the null-move reduction and late move pruning terms #92 added, which
+/// lists them, the null-move reduction and late move pruning terms #92 added, and the time
+/// management constants #99 added, which
 /// `uci` does not show.
 #[cfg(feature = "tune")]
 #[test]
 fn spsa_prints_each_search_parameter_step_size() {
-    const C_END: [(&str, f64); 29] = [
+    const C_END: [(&str, f64); 33] = [
         ("RFP_MARGIN", 7.0),
         ("FP_BASE_MARGIN", 12.0),
         ("FP_DEPTH_MARGIN", 7.0),
@@ -161,6 +162,10 @@ fn spsa_prints_each_search_parameter_step_size() {
         ("NMP_DEPTH_REDUCTION", 6.0),
         ("LMP_BASE_MOVES", 22.0),
         ("LMP_DEPTH_MOVES", 6.0),
+        ("DEFAULT_MOVES_TO_GO", 3.0),
+        ("INCREMENT_PERCENT", 5.0),
+        ("OVERRUN_PERCENT", 25.0),
+        ("CEILING_PERCENT", 3.0),
     ];
     let lines = spsa_lines();
     for (name, c_end) in C_END {

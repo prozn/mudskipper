@@ -247,4 +247,24 @@ search_params! {
     /// move, tuned by SPSA with group C from half. Raising it searches more quiet moves at
     /// deeper nodes. The range reaches past the whole move Stormphrax uses.
     LMP_DEPTH_MOVES: 61, 25..=150, c_end 6;
+
+    /// Moves assumed left in the game when the time control does not say, so that the
+    /// remaining time is spread over them. Fewer moves spend more time on each. Tuned by
+    /// SPSA with group T (#99) from a hand-picked 30.
+    DEFAULT_MOVES_TO_GO: 33, 10..=60, c_end 3;
+
+    /// The share of the increment, in per cent, added to each move's planned time.
+    /// Spending all of it would leave nothing for the moves where the search runs long.
+    /// Tuned by SPSA with group T (#99) from a hand-picked 75.
+    INCREMENT_PERCENT: 76, 25..=125, c_end 5;
+
+    /// How long a search may run to finish an iteration, in per cent of the planned time:
+    /// about 3.35 times. Tuned by SPSA with group T (#99) from a hand-picked 300, rising
+    /// with [`DEFAULT_MOVES_TO_GO`] so that the hard limit stayed about where it was.
+    OVERRUN_PERCENT: 335, 100..=600, c_end 25;
+
+    /// The share of the time left, in per cent, that one move may never exceed, so that
+    /// the clock cannot run out on a single move. Tuned by SPSA with group T (#99) from a
+    /// hand-picked 75.
+    CEILING_PERCENT: 73, 30..=90, c_end 3;
 }
