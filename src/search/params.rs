@@ -252,14 +252,14 @@ search_params! {
     RFP_MAX_DEPTH: 7, 3..=12, c_end 0.5;
 
     /// Deepest node where futility pruning may skip quiet moves or SEE pruning may skip noisy
-    /// moves.
-    FP_MAX_DEPTH: 6, 2..=10, c_end 0.5;
+    /// moves. Tuned from 6 with group D (#108).
+    FP_MAX_DEPTH: 7, 2..=10, c_end 0.5;
 
     /// Deepest node where late move pruning may skip the remaining quiet moves.
     LMP_MAX_DEPTH: 8, 3..=13, c_end 0.5;
 
-    /// Shallowest node where null-move pruning is tried.
-    NMP_MIN_DEPTH: 3, 2..=7, c_end 0.5;
+    /// Shallowest node where null-move pruning is tried. Tuned from 3 with group D (#108).
+    NMP_MIN_DEPTH: 2, 2..=7, c_end 0.5;
 
     /// Shallowest node where late moves are reduced. Below three plies the reduction cap is
     /// zero.
@@ -272,7 +272,8 @@ search_params! {
     ASPIRATION_MIN_DEPTH: 4, 2..=8, c_end 0.5;
 
     /// Number of legal moves searched at full depth before late moves may be reduced.
-    LMR_FULL_DEPTH_MOVES: 3, 1..=8, c_end 0.5;
+    /// Tuned from 3 with group D (#108).
+    LMR_FULL_DEPTH_MOVES: 4, 1..=8, c_end 0.5;
 
     /// Moves assumed left in the game when the time control does not say, so that the
     /// remaining time is spread over them. Fewer moves spend more time on each. Tuned by

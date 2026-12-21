@@ -63,13 +63,13 @@ const NMP_AND_LMP: [(&str, i32, i32, i32); 4] = [
 /// Group D integer thresholds (#108), with their defaults and bounds.
 const GROUP_D: [(&str, i32, i32, i32); 8] = [
     ("RFP_MAX_DEPTH", 7, 3, 12),
-    ("FP_MAX_DEPTH", 6, 2, 10),
+    ("FP_MAX_DEPTH", 7, 2, 10),
     ("LMP_MAX_DEPTH", 8, 3, 13),
-    ("NMP_MIN_DEPTH", 3, 2, 7),
+    ("NMP_MIN_DEPTH", 2, 2, 7),
     ("LMR_MIN_DEPTH", 3, 3, 7),
     ("IIR_MIN_DEPTH", 4, 2, 8),
     ("ASPIRATION_MIN_DEPTH", 4, 2, 8),
-    ("LMR_FULL_DEPTH_MOVES", 3, 1, 8),
+    ("LMR_FULL_DEPTH_MOVES", 4, 1, 8),
 ];
 
 /// Group T, the time management constants #99 made **Search parameters**, the shares
@@ -164,7 +164,7 @@ fn setting_a_search_parameter_changes_the_search_until_it_is_restored() {
     const DEPTH: u32 = 9;
     let mut engine = Engine::start();
     for (name, default, min, max) in tree_params() {
-        // LMR already starts at its minimum. Earlier aspiration windows leave
+        // NMP and LMR already start at their minimum depths. Earlier aspiration windows leave
         // the node count unchanged in POSITION at depth 9.
         let value = if default == min || name == "ASPIRATION_MIN_DEPTH" {
             max
