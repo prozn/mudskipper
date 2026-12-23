@@ -85,6 +85,9 @@ A **Network** trained on a small amount of **Training data** to prove the pipeli
 
 ## Search
 
+**Best-move stability**:
+The number of consecutive times a completed iteration has kept the same root best move as the preceding completed iteration in this search. It is zero after the first iteration and whenever the best move changes.
+
 **Transposition table**:
 A table, shared by every search thread, that remembers results from positions already searched, keyed by Zobrist key. Reaching the same position by a different move order then reuses that work. Its size is set by the `Hash` option.
 _Avoid_: Hash table, hash (except as the UCI option's name), TT (in prose)
