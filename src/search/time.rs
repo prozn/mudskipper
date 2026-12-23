@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use super::params::{
-    CEILING_PERCENT, DEFAULT_MOVES_TO_GO, INCREMENT_PERCENT, OVERRUN_PERCENT, Param,
-    STABILITY_CHANGE_PERCENT, STABILITY_FLOOR_PERCENT, STABILITY_STEP_PERCENT,
+    CEILING_PERCENT, DEFAULT_MOVES_TO_GO, INCREMENT_PERCENT, NODE_SHARE_DISCOUNT_PERCENT,
+    NODE_SHARE_START_PERCENT, OVERRUN_PERCENT, Param, STABILITY_CHANGE_PERCENT,
+    STABILITY_FLOOR_PERCENT, STABILITY_STEP_PERCENT,
 };
 
 /// The **Search parameters** that share out the clock (group T), as whole numbers.
@@ -22,10 +23,12 @@ struct TimeParams {
 
 /// Percentages applied to the original soft budget between iterations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct StabilityParams {
+struct ScalingParams {
     change: u32,
     step: u32,
     floor: u32,
+    share_start: u32,
+    max_discount: u32,
 }
 
 fn time_param(param: &Param) -> u32 {
@@ -73,7 +76,7 @@ enum TimeControl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimeLimit {
     control: TimeControl,
-    /// Original budget before adjusting for best-move stability.
+    /// Original budget before adjusting for stability and node share.
     soft: Duration,
     /// Once this much time has passed, the search stops, even in the middle of an
     /// iteration.
@@ -82,26 +85,38 @@ pub struct TimeLimit {
 
 impl TimeLimit {
     /// The first completed iteration has no preceding move to compare against.
-    pub(super) fn soft_after(self, stability: Option<u32>) -> Duration {
+    pub(super) fn soft_after(self, stability: Option<u32>, share: u32) -> Duration {
         self.soft_after_with(
             stability,
-            StabilityParams {
+            share,
+            ScalingParams {
                 change: time_param(&STABILITY_CHANGE_PERCENT),
                 step: time_param(&STABILITY_STEP_PERCENT),
                 floor: time_param(&STABILITY_FLOOR_PERCENT),
+                share_start: time_param(&NODE_SHARE_START_PERCENT),
+                max_discount: time_param(&NODE_SHARE_DISCOUNT_PERCENT),
             },
         )
     }
 
-    fn soft_after_with(self, stability: Option<u32>, params: StabilityParams) -> Duration {
-        let (TimeControl::Clock, Some(count)) = (self.control, stability) else {
+    fn soft_after_with(
+        self,
+        stability: Option<u32>,
+        share: u32,
+        params: ScalingParams,
+    ) -> Duration {
+        if self.control == TimeControl::Movetime {
             return self.soft;
-        };
-        let percent = params
-            .change
-            .saturating_sub(count.saturating_mul(params.step))
-            .max(params.floor);
-        percent_of(self.soft, percent).min(self.hard)
+        }
+        let percent = stability.map_or(100, |count| {
+            params
+                .change
+                .saturating_sub(count.saturating_mul(params.step))
+                .max(params.floor)
+        });
+        let discount = share.saturating_sub(params.share_start) * params.max_discount
+            / (100 - params.share_start);
+        percent_of(percent_of(self.soft, percent), 100 - discount).min(self.hard)
     }
 
     /// Returns the limit for a search given `movetime` to move, keeping `overhead` back
@@ -161,17 +176,17 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
-        assert_eq!(limit.soft_after_with(Some(0), FIXED_STABILITY), secs(3));
+        assert_eq!(limit.soft_after_with(Some(0), 0, FIXED_SCALING), secs(3));
         assert_eq!(
-            limit.soft_after_with(Some(4), FIXED_STABILITY),
+            limit.soft_after_with(Some(4), 0, FIXED_SCALING),
             millis(2400)
         );
         assert_eq!(limit.hard, secs(3));
         let fixed = TimeLimit::movetime(secs(3), NO_OVERHEAD);
-        assert_eq!(fixed.soft_after_with(Some(4), FIXED_STABILITY), secs(3));
+        assert_eq!(fixed.soft_after_with(Some(4), 100, FIXED_SCALING), secs(3));
         let zero = TimeLimit::clock_with(Clock::default(), NO_OVERHEAD, HAND_PICKED);
         assert_eq!(
-            zero.soft_after_with(Some(0), FIXED_STABILITY),
+            zero.soft_after_with(Some(0), 0, FIXED_SCALING),
             Duration::ZERO
         );
         let tight = TimeParams {
@@ -184,8 +199,29 @@ mod tests {
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, tight);
         assert_eq!(
-            limit.soft_after_with(Some(0), FIXED_STABILITY),
+            limit.soft_after_with(Some(0), 0, FIXED_SCALING),
             millis(1100)
+        );
+    }
+
+    #[test]
+    fn high_node_share_discounts_the_stability_budget() {
+        let clock = Clock {
+            time: secs(30),
+            ..Clock::default()
+        };
+        let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
+        for (share, ms) in [(0, 800), (50, 800), (75, 720), (100, 640)] {
+            assert_eq!(
+                limit.soft_after_with(Some(4), share, FIXED_SCALING),
+                millis(ms),
+                "share {share}"
+            );
+        }
+        assert_eq!(limit.soft_after_with(None, 100, FIXED_SCALING), millis(800));
+        assert_eq!(
+            limit.soft_after_with(Some(0), 100, FIXED_SCALING),
+            millis(960)
         );
     }
 
@@ -196,7 +232,7 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
-        assert_eq!(limit.soft_after_with(None, FIXED_STABILITY), secs(1));
+        assert_eq!(limit.soft_after_with(None, 0, FIXED_SCALING), secs(1));
         for (count, ms) in [
             (1, 1100),
             (2, 1000),
@@ -206,7 +242,7 @@ mod tests {
             (0, 1200),
         ] {
             assert_eq!(
-                limit.soft_after_with(Some(count), FIXED_STABILITY),
+                limit.soft_after_with(Some(count), 0, FIXED_SCALING),
                 millis(ms),
                 "count {count}"
             );
@@ -222,10 +258,12 @@ mod tests {
         ceiling_percent: 75,
     };
 
-    const FIXED_STABILITY: StabilityParams = StabilityParams {
+    const FIXED_SCALING: ScalingParams = ScalingParams {
         change: 120,
         step: 10,
         floor: 80,
+        share_start: 50,
+        max_discount: 20,
     };
 
     fn secs(seconds: u64) -> Duration {
@@ -339,20 +377,27 @@ mod tests {
                 (&STABILITY_CHANGE_PERCENT, 130),
                 (&STABILITY_STEP_PERCENT, 15),
                 (&STABILITY_FLOOR_PERCENT, 70),
+                (&NODE_SHARE_START_PERCENT, 60),
+                (&NODE_SHARE_DISCOUNT_PERCENT, 30),
             ];
             for (param, value) in params {
                 param.set(i32::try_from(value).expect("test values fit in i32"));
             }
             let tuned = TimeLimit::clock(clock, NO_OVERHEAD);
-            let scaled = [0, 1, 5].map(|count| tuned.soft_after(Some(count)));
-            let fixed = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED)
-                .soft_after_with(Some(1), FIXED_STABILITY);
+            let scaled = [0, 1, 5].map(|count| tuned.soft_after(Some(count), 0));
+            let discounted = tuned.soft_after(Some(5), 80);
+            let fixed = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED).soft_after_with(
+                Some(1),
+                0,
+                FIXED_SCALING,
+            );
             for (param, _) in params {
                 param.set(param.default);
             }
             assert_eq!((tuned.soft, tuned.hard), (millis(3_800), millis(9_500)));
             assert_eq!(scaled, [millis(4940), millis(4370), millis(2660)]);
             assert_eq!(fixed, millis(3245));
+            assert_eq!(discounted, millis(2261));
         }
     }
 }

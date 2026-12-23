@@ -56,6 +56,8 @@ pub struct Report<'pv> {
     /// Consecutive completed iterations agreeing with the preceding root best move.
     #[cfg(test)]
     stability: u32,
+    #[cfg(test)]
+    node_share: u32,
     /// The depth of the last completed iteration.
     pub depth: u32,
     /// The deepest ply reached, counting quiescence search.
@@ -98,6 +100,7 @@ pub struct Worker {
     /// as `stack`.
     accumulators: AccumulatorStack,
     nodes: u64,
+    root_nodes: RootNodes,
     seldepth: usize,
     limits: Limits,
     /// When the search started.
@@ -125,6 +128,7 @@ impl Worker {
             stack: [Frame::ROOT; MAX_PLY + 1],
             accumulators: AccumulatorStack::new(MAX_PLY + 1),
             nodes: 0,
+            root_nodes: RootNodes::default(),
             seldepth: 0,
             limits: Limits::default(),
             start: Instant::now(),
@@ -165,6 +169,7 @@ impl Worker {
         self.killers = Killers::new();
         self.reductions.refresh();
         self.nodes = 0;
+        self.root_nodes.0.clear();
         self.seldepth = 0;
         self.limits = limits;
         self.interruptible = false;
@@ -192,6 +197,7 @@ impl Worker {
                 self.seldepth,
                 score,
                 self.pv.line(0),
+                &self.root_nodes,
             );
             best_move = iteration.pv[0];
             report(&iteration.report(self.nodes, self.start.elapsed(), self.tt.hashfull()));
@@ -287,15 +293,8 @@ impl Worker {
         if depth == 0 {
             return self.quiescence(board, ply, window);
         }
-        if self.should_stop() {
-            return DRAW;
-        }
-        self.count_node(ply);
-        if ply > 0 && self.is_draw(board, ply) {
-            return DRAW;
-        }
-        if ply >= MAX_PLY - 1 {
-            return self.evaluate(board, ply);
+        if let Some(score) = self.begin_node(board, ply, MAX_PLY - 1) {
+            return score;
         }
 
         let tt_entry = self.tt.probe(board.key(), ply);
@@ -342,8 +341,12 @@ impl Worker {
                 Order::Later { reduction: 0 }
             };
             self.enter(board, ply, Reached::Move(mv));
+            let before = self.nodes;
             let score = self.search_child(&child, depth - 1, ply + 1, window, node, order);
             self.leave();
+            if ply == 0 {
+                self.root_nodes.add(mv, self.nodes - before);
+            }
             if self.stopped {
                 return DRAW;
             }
@@ -553,15 +556,8 @@ impl Worker {
     /// the window, and stores its result at depth 0, so that main search entries win
     /// replacement.
     fn quiescence(&mut self, board: &Board, ply: usize, mut window: Window) -> i32 {
-        if self.should_stop() {
-            return DRAW;
-        }
-        self.count_node(ply);
-        if self.is_draw(board, ply) {
-            return DRAW;
-        }
-        if ply >= MAX_PLY {
-            return self.evaluate(board, ply);
+        if let Some(score) = self.begin_node(board, ply, MAX_PLY) {
+            return score;
         }
 
         let tt_entry = self.tt.probe(board.key(), ply);
@@ -696,7 +692,8 @@ impl Worker {
             .soft_nodes
             .is_some_and(|limit| self.nodes >= limit)
             || self.limits.time.is_some_and(|time| {
-                self.start.elapsed() >= time.soft_after((last.depth > 1).then_some(last.stability))
+                self.start.elapsed()
+                    >= time.soft_after((last.depth > 1).then_some(last.stability), last.node_share)
             })
     }
 
@@ -707,10 +704,17 @@ impl Worker {
             .is_some_and(|time| self.start.elapsed() >= time.hard)
     }
 
-    /// Counts a node searched at `ply`.
-    fn count_node(&mut self, ply: usize) {
+    /// Counts a node unless stopped and returns its score if search ends here.
+    fn begin_node(&mut self, board: &Board, ply: usize, ply_limit: usize) -> Option<i32> {
+        if self.should_stop() {
+            return Some(DRAW);
+        }
         self.nodes += 1;
         self.seldepth = self.seldepth.max(ply);
+        if ply > 0 && self.is_draw(board, ply) {
+            return Some(DRAW);
+        }
+        (ply >= ply_limit).then(|| self.evaluate(board, ply))
     }
 
     /// Records that the search is moving on from `board`, `ply` plies from the root, to
@@ -994,9 +998,39 @@ fn bound(best: i32, window: Window) -> Bound {
     }
 }
 
+/// Work below each root move across depths and aspiration attempts. Use the
+/// full move so promotions with the same origin and destination stay distinct.
+#[derive(Debug, Default)]
+struct RootNodes(Vec<(Move, u64)>);
+
+impl RootNodes {
+    fn add(&mut self, mv: Move, nodes: u64) {
+        if let Some((_, count)) = self.0.iter_mut().find(|(m, _)| *m == mv) {
+            *count += nodes;
+        } else {
+            self.0.push((mv, nodes));
+        }
+    }
+
+    fn share_percent(&self, best: Move) -> u32 {
+        let mut best_nodes = 0;
+        let mut total = 0;
+        for &(mv, nodes) in &self.0 {
+            total += nodes;
+            if mv == best {
+                best_nodes = nodes;
+            }
+        }
+        (100 * u128::from(best_nodes))
+            .checked_div(u128::from(total))
+            .unwrap_or(0) as u32
+    }
+}
+
 /// The result of a completed iteration of iterative deepening.
 #[derive(Debug)]
 struct Iteration {
+    node_share: u32,
     stability: u32,
     depth: u32,
     seldepth: usize,
@@ -1006,7 +1040,14 @@ struct Iteration {
 
 impl Iteration {
     /// Only an exact, completed root search contributes to best-move stability.
-    fn new(previous: Option<&Self>, depth: u32, seldepth: usize, score: i32, pv: &[Move]) -> Self {
+    fn new(
+        previous: Option<&Self>,
+        depth: u32,
+        seldepth: usize,
+        score: i32,
+        pv: &[Move],
+        root_nodes: &RootNodes,
+    ) -> Self {
         let stability = match previous {
             Some(last) if last.pv[0] == pv[0] => last.stability + 1,
             _ => 0,
@@ -1016,6 +1057,7 @@ impl Iteration {
             seldepth,
             score: Score::from_internal(score),
             pv: pv.to_vec(),
+            node_share: root_nodes.share_percent(pv[0]),
             stability,
         }
     }
@@ -1026,6 +1068,8 @@ impl Iteration {
         Report {
             #[cfg(test)]
             stability: self.stability,
+            #[cfg(test)]
+            node_share: self.node_share,
             depth: self.depth,
             seldepth: self.seldepth,
             score: self.score,
@@ -1080,6 +1124,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn node_share_excludes_root_visits_and_resets_between_searches() {
+        let mut worker = Worker::new(StopFlag::new(), TranspositionTable::new(1));
+        let limits = Limits {
+            depth: Some(3),
+            ..Limits::default()
+        };
+        let mut shares = Vec::new();
+        worker.search(&Game::new(Board::startpos()), limits, |r| {
+            shares.push(r.node_share);
+        });
+        assert!(shares[0] > 0 && shares[0] < 50, "{shares:?}");
+
+        // The only evasion is Kb1. Even the first root visit belongs to no move.
+        let forced = Game::new(Board::from_fen("r7/8/8/8/8/2k5/8/K7 w - - 0 1").unwrap());
+        shares.clear();
+        worker.search(&forced, limits, |r| shares.push(r.node_share));
+        assert_eq!(shares, [100, 100, 100]);
+    }
+
+    #[test]
     fn stability_only_advances_on_completed_depths() {
         // The mate in four fails high when the search first proves it.
         let game = Game::new(Board::from_fen("8/8/6k1/8/8/8/R7/1R4K1 w - - 0 1").unwrap());
@@ -1130,7 +1194,14 @@ mod tests {
         let (a, b) = (moves[0], moves[1]);
         let mut previous = None;
         for (depth, (best, expected)) in (1..).zip([(a, 0), (a, 1), (a, 2), (b, 0), (b, 1)]) {
-            let iteration = Iteration::new(previous.as_ref(), depth, 1, DRAW, &[best]);
+            let iteration = Iteration::new(
+                previous.as_ref(),
+                depth,
+                1,
+                DRAW,
+                &[best],
+                &RootNodes::default(),
+            );
             assert_eq!(iteration.stability, expected);
             previous = Some(iteration);
         }

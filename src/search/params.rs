@@ -303,4 +303,10 @@ search_params! {
 
     /// Minimum percentage of the original soft time for a settled best move.
     STABILITY_FLOOR_PERCENT: 80, 60..=95, c_end 3.0;
+
+    /// Best-move node share above which the soft time starts to fall.
+    NODE_SHARE_START_PERCENT: 50, 25..=75, c_end 3.0;
+
+    /// Maximum percentage removed when all root work goes to the best move.
+    NODE_SHARE_DISCOUNT_PERCENT: 20, 5..=40, c_end 2.0;
 }

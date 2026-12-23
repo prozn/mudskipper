@@ -35,3 +35,26 @@ match the existing clock ceiling step, with finer control of the slope since
 its effect accumulates across agreements. The hard time already accounts for
 the clock ceiling. Explicit movetime stays fixed. Bench has no clock, so the
 maintainer still needs STC and LTC SPRTs against main before merge.
+
+## Second experiment (#142)
+
+Use bounded linear interpolation, following the node-share examples above.
+Count all nodes below each distinct root move across this search, including
+aspiration retries and re-searches. Exclude root visits because they belong
+to no move. Read the current leader's share only at a completed depth.
+Depth one already has a node share, but no stability comparison yet.
+
+Start the discount when one move takes more work than all alternatives
+combined. Increase it linearly from zero at 50% share to 20% at 100% share.
+This matches the size of the stability discount at its floor. Apply both
+factors to the original budget before the hard cap. For example, at 75%
+share a settled move gets 720 ms instead of 800 ms per second of soft time.
+
+| Group T parameter | Default | Range | SPSA step |
+| --- | ---: | ---: | ---: |
+| NODE_SHARE_START_PERCENT | 50 | 25–75 | 3 |
+| NODE_SHARE_DISCOUNT_PERCENT | 20 | 5–40 | 2 |
+
+These are starting values. Measure the incremental change at STC and LTC
+against the stability-only build from #141. If its outcome changes the
+baseline, repeat the comparison against the accepted build.
