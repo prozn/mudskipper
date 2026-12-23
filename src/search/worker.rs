@@ -323,7 +323,7 @@ impl Worker {
                 continue;
             }
             legal_moves += 1;
-            let child = board.make(mv);
+            let child = self.make_and_prefetch(board, mv);
             let order = if legal_moves == 1 {
                 Order::First
             } else if !in_check
@@ -374,6 +374,14 @@ impl Worker {
             },
         );
         best
+    }
+
+    /// Returns the child board after applying `mv`. Prefetches its transposition table
+    /// bucket as soon as the key is known so the fetch can overlap [`Self::enter`].
+    fn make_and_prefetch(&self, board: &Board, mv: Move) -> Board {
+        let child = board.make(mv);
+        self.tt.prefetch(child.key());
+        child
     }
 
     /// Searches `child`, reached by the move at `order` from a node of kind `node` searched
@@ -593,7 +601,7 @@ impl Worker {
                 continue;
             }
             legal_moves += 1;
-            let child = board.make(mv);
+            let child = self.make_and_prefetch(board, mv);
             self.enter(board, ply, Reached::Move(mv));
             let score = -self.quiescence(&child, ply + 1, window.negated());
             self.leave();
