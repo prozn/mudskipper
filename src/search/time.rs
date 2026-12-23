@@ -72,6 +72,17 @@ enum TimeControl {
     Movetime,
 }
 
+/// Completed root iteration used to decide whether to start another depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct IterationTiming {
+    /// Completed depth in plies.
+    pub(super) depth: u32,
+    /// Consecutive agreements on the best move.
+    pub(super) stability: u32,
+    /// Decrease from the preceding score in centipawns, zero for mate scores.
+    pub(super) drop_cp: u32,
+}
+
 /// How long a search may run.
 ///
 /// The search always completes its first iteration, however little time it is given, so
@@ -87,12 +98,12 @@ pub struct TimeLimit {
 }
 
 impl TimeLimit {
-    /// The first completed iteration has no preceding move to compare against.
-    pub(super) fn soft_after(self, depth: u32, stability: u32, drop_cp: u32) -> Duration {
+    /// Scales the original clock budget by best-move stability, then applies the
+    /// latest score-drop bonus before capping at the hard limit. The first iteration
+    /// has no previous move or score to compare. Explicit movetime stays fixed.
+    pub(super) fn soft_after(self, last: IterationTiming) -> Duration {
         self.soft_after_with(
-            depth,
-            stability,
-            drop_cp,
+            last,
             ScalingParams {
                 change: time_param(&STABILITY_CHANGE_PERCENT),
                 step: time_param(&STABILITY_STEP_PERCENT),
@@ -105,24 +116,18 @@ impl TimeLimit {
         )
     }
 
-    fn soft_after_with(
-        self,
-        depth: u32,
-        stability: u32,
-        drop_cp: u32,
-        params: ScalingParams,
-    ) -> Duration {
-        if self.control == TimeControl::Movetime || depth < 2 {
+    fn soft_after_with(self, last: IterationTiming, params: ScalingParams) -> Duration {
+        if self.control == TimeControl::Movetime || last.depth < 2 {
             return self.soft;
         }
         let percent = params
             .change
-            .saturating_sub(stability.saturating_mul(params.step))
+            .saturating_sub(last.stability.saturating_mul(params.step))
             .max(params.floor);
-        let bonus = if depth >= params.min_depth {
+        let bonus = if last.depth >= params.min_depth {
             // The tuning ranges keep full_drop_cp strictly above dead_zone_cp.
             let span = params.full_drop_cp - params.dead_zone_cp;
-            let excess = drop_cp.saturating_sub(params.dead_zone_cp).min(span);
+            let excess = last.drop_cp.saturating_sub(params.dead_zone_cp).min(span);
             params.max_bonus * excess / span
         } else {
             0
@@ -186,8 +191,13 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
-        assert_eq!(limit.soft_after_with(3, 2, 100, FIXED_SCALING), secs(1));
-        for (drop, ms) in [
+        let early = IterationTiming {
+            depth: 3,
+            stability: 2,
+            drop_cp: 100,
+        };
+        assert_eq!(limit.soft_after_with(early, FIXED_SCALING), secs(1));
+        for (drop_cp, ms) in [
             (0, 1000),
             (15, 1000),
             (18, 1000),
@@ -198,14 +208,32 @@ mod tests {
             (0, 1000),
         ] {
             assert_eq!(
-                limit.soft_after_with(4, 2, drop, FIXED_SCALING),
+                limit.soft_after_with(
+                    IterationTiming {
+                        depth: 4,
+                        drop_cp,
+                        ..early
+                    },
+                    FIXED_SCALING
+                ),
                 millis(ms),
-                "drop {drop}"
+                "drop {drop_cp}"
             );
         }
-        assert_eq!(limit.soft_after_with(5, 4, 100, FIXED_SCALING), secs(1));
+        let settled = IterationTiming {
+            depth: 5,
+            stability: 4,
+            drop_cp: 100,
+        };
+        assert_eq!(limit.soft_after_with(settled, FIXED_SCALING), secs(1));
         assert_eq!(
-            limit.soft_after_with(5, 0, 100, FIXED_SCALING),
+            limit.soft_after_with(
+                IterationTiming {
+                    stability: 0,
+                    ..settled
+                },
+                FIXED_SCALING
+            ),
             millis(1500)
         );
     }
@@ -218,16 +246,32 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
-        assert_eq!(limit.soft_after_with(16, 0, 100, FIXED_SCALING), secs(3));
-        assert_eq!(limit.soft_after_with(16, 4, 0, FIXED_SCALING), millis(2400));
+        let changed = IterationTiming {
+            depth: 16,
+            stability: 0,
+            drop_cp: 100,
+        };
+        let stable = IterationTiming {
+            depth: 16,
+            stability: 4,
+            drop_cp: 0,
+        };
+        assert_eq!(limit.soft_after_with(changed, FIXED_SCALING), secs(3));
+        assert_eq!(limit.soft_after_with(stable, FIXED_SCALING), millis(2400));
         assert_eq!(limit.hard, secs(3));
         let fixed = TimeLimit::movetime(secs(3), NO_OVERHEAD);
-        assert_eq!(fixed.soft_after_with(16, 4, 32, FIXED_SCALING), secs(3));
-        let zero = TimeLimit::clock_with(Clock::default(), NO_OVERHEAD, HAND_PICKED);
         assert_eq!(
-            zero.soft_after_with(16, 0, 100, FIXED_SCALING),
-            Duration::ZERO
+            fixed.soft_after_with(
+                IterationTiming {
+                    drop_cp: 32,
+                    ..stable
+                },
+                FIXED_SCALING
+            ),
+            secs(3)
         );
+        let zero = TimeLimit::clock_with(Clock::default(), NO_OVERHEAD, HAND_PICKED);
+        assert_eq!(zero.soft_after_with(changed, FIXED_SCALING), Duration::ZERO);
         let tight = TimeParams {
             overrun_percent: 110,
             ..HAND_PICKED
@@ -237,10 +281,7 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, tight);
-        assert_eq!(
-            limit.soft_after_with(16, 0, 100, FIXED_SCALING),
-            millis(1100)
-        );
+        assert_eq!(limit.soft_after_with(changed, FIXED_SCALING), millis(1100));
     }
 
     #[test]
@@ -250,7 +291,12 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
-        assert_eq!(limit.soft_after_with(1, 0, 0, FIXED_SCALING), secs(1));
+        let first = IterationTiming {
+            depth: 1,
+            stability: 0,
+            drop_cp: 0,
+        };
+        assert_eq!(limit.soft_after_with(first, FIXED_SCALING), secs(1));
         for (count, ms) in [
             (1, 1100),
             (2, 1000),
@@ -260,7 +306,14 @@ mod tests {
             (0, 1200),
         ] {
             assert_eq!(
-                limit.soft_after_with(16, count, 0, FIXED_SCALING),
+                limit.soft_after_with(
+                    IterationTiming {
+                        depth: 16,
+                        stability: count,
+                        ..first
+                    },
+                    FIXED_SCALING
+                ),
                 millis(ms),
                 "count {count}"
             );
@@ -406,20 +459,60 @@ mod tests {
                 param.set(i32::try_from(value).expect("test values fit in i32"));
             }
             let tuned = TimeLimit::clock(clock, NO_OVERHEAD);
-            let scaled = [0, 1, 5].map(|count| tuned.soft_after(6, count, 0));
-            let drops = [7, 8].map(|depth| tuned.soft_after(depth, 5, 45));
-            let fixed = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED).soft_after_with(
-                16,
-                1,
-                0,
-                FIXED_SCALING,
+            let scaled = [0, 1, 5].map(|stability| {
+                tuned.soft_after(IterationTiming {
+                    depth: 6,
+                    stability,
+                    drop_cp: 0,
+                })
+            });
+            let drops = [7, 8].map(|depth| {
+                tuned.soft_after(IterationTiming {
+                    depth,
+                    stability: 5,
+                    drop_cp: 45,
+                })
+            });
+            let fixed = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
+            let agreement = IterationTiming {
+                depth: 16,
+                stability: 1,
+                drop_cp: 0,
+            };
+
+            let fixed_budget = fixed.soft_after_with(agreement, FIXED_SCALING);
+
+            // Exercise the earliest start and widest ramp through the live Tune options.
+            SCORE_DROP_MIN_DEPTH.set(2);
+            SCORE_DROP_DEAD_ZONE_CP.set(0);
+            SCORE_DROP_FULL_CP.set(200);
+            SCORE_DROP_MAX_BONUS_PERCENT.set(5);
+            let one_second = TimeLimit::clock_with(
+                Clock {
+                    time: secs(30),
+                    ..Clock::default()
+                },
+                NO_OVERHEAD,
+                HAND_PICKED,
             );
+            let wide = [0, 40, 199, 200].map(|drop_cp| {
+                one_second.soft_after(IterationTiming {
+                    depth: 2,
+                    stability: 0,
+                    drop_cp,
+                })
+            });
             for (param, _) in params {
                 param.set(param.default);
             }
             assert_eq!((tuned.soft, tuned.hard), (millis(3_800), millis(9_500)));
             assert_eq!(scaled, [millis(4940), millis(4370), millis(2660)]);
-            assert_eq!(fixed, millis(3245));
+            assert_eq!(fixed_budget, millis(3245));
+            // A move change gives 130% before the 0%, 1%, 4% and 5% bonuses.
+            assert_eq!(
+                wide,
+                [millis(1300), millis(1313), millis(1352), millis(1365)]
+            );
             assert_eq!(drops, [millis(2660), millis(3325)]);
         }
     }

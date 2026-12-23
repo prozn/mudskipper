@@ -14,7 +14,7 @@ use super::params::{
 use super::reduction::{LateMove, Reductions};
 use super::score::{self, DRAW, INFINITY, Score};
 use super::stop::StopFlag;
-use super::time::TimeLimit;
+use super::time::{IterationTiming, TimeLimit};
 use super::tt::{Bound, Entry, TranspositionTable};
 use super::window::Window;
 use crate::chess::{Board, Game, KeyHistory, Move, MoveList};
@@ -53,11 +53,8 @@ pub struct Limits {
 /// Progress of a search, reported after each completed iteration and when it stops.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report<'pv> {
-    /// Consecutive completed iterations agreeing with the preceding root best move.
     #[cfg(test)]
-    stability: u32,
-    #[cfg(test)]
-    drop_cp: u32,
+    timing: IterationTiming,
     /// The depth of the last completed iteration.
     pub depth: u32,
     /// The deepest ply reached, counting quiescence search.
@@ -697,9 +694,10 @@ impl Worker {
         self.limits
             .soft_nodes
             .is_some_and(|limit| self.nodes >= limit)
-            || self.limits.time.is_some_and(|time| {
-                self.start.elapsed() >= time.soft_after(last.depth, last.stability, last.drop_cp)
-            })
+            || self
+                .limits
+                .time
+                .is_some_and(|time| self.start.elapsed() >= time.soft_after(last.timing))
     }
 
     /// Reports whether the time limit says to stop at once.
@@ -999,9 +997,7 @@ fn bound(best: i32, window: Window) -> Bound {
 /// The result of a completed iteration of iterative deepening.
 #[derive(Debug)]
 struct Iteration {
-    drop_cp: u32,
-    stability: u32,
-    depth: u32,
+    timing: IterationTiming,
     seldepth: usize,
     score: Score,
     pv: Vec<Move>,
@@ -1011,7 +1007,7 @@ impl Iteration {
     /// Only an exact, completed root search contributes to stability and score drop.
     fn new(previous: Option<&Self>, depth: u32, seldepth: usize, score: i32, pv: &[Move]) -> Self {
         let stability = match previous {
-            Some(last) if last.pv[0] == pv[0] => last.stability + 1,
+            Some(last) if last.pv[0] == pv[0] => last.timing.stability + 1,
             _ => 0,
         };
         let score = Score::from_internal(score);
@@ -1022,12 +1018,14 @@ impl Iteration {
             _ => 0,
         };
         Self {
-            depth,
+            timing: IterationTiming {
+                depth,
+                stability,
+                drop_cp,
+            },
             seldepth,
             score,
-            drop_cp,
             pv: pv.to_vec(),
-            stability,
         }
     }
 
@@ -1036,10 +1034,8 @@ impl Iteration {
     fn report(&self, nodes: u64, elapsed: Duration, hashfull: u32) -> Report<'_> {
         Report {
             #[cfg(test)]
-            stability: self.stability,
-            #[cfg(test)]
-            drop_cp: self.drop_cp,
-            depth: self.depth,
+            timing: self.timing,
+            depth: self.timing.depth,
             seldepth: self.seldepth,
             score: self.score,
             nodes,
@@ -1110,7 +1106,7 @@ mod tests {
             (a, 0, 0),
         ]) {
             let iteration = Iteration::new(previous.as_ref(), depth, 1, score, &[best]);
-            assert_eq!(iteration.drop_cp, expected, "depth {depth}");
+            assert_eq!(iteration.timing.drop_cp, expected, "depth {depth}");
             previous = Some(iteration);
         }
     }
@@ -1128,24 +1124,38 @@ mod tests {
                 ..Limits::default()
             },
             |r| {
-                reports.push((r.depth, r.pv[0], r.stability, r.score, r.drop_cp));
+                reports.push((r.timing, r.pv[0], r.score));
             },
         );
         assert_eq!(reports.len(), 14);
-        assert_eq!((reports[0].2, reports[0].4), (0, 0));
+        let first = IterationTiming {
+            depth: 1,
+            stability: 0,
+            drop_cp: 0,
+        };
+        assert_eq!(reports[0].0, first);
         assert!(
-            reports.array_windows().any(|[previous, current]| {
-                current.0 >= ASPIRATION_MIN_DEPTH.get() as u32
-                    && matches!(previous.3, Score::Centipawns(_))
-                    && current.3 == Score::Mate(4)
-            }),
+            reports
+                .array_windows()
+                .any(|[(_, _, previous), (current, _, score)]| {
+                    current.depth >= ASPIRATION_MIN_DEPTH.get() as u32
+                        && matches!(previous, Score::Centipawns(_))
+                        && *score == Score::Mate(4)
+                }),
             "expected a fail-high from centipawns to mate: {reports:?}"
         );
-        for [(_, last, count, before, _), (_, best, next, now, drop)] in reports.array_windows() {
+        for [(previous, last, before), (next, best, now)] in reports.array_windows() {
             if matches!(before, Score::Mate(_)) || matches!(now, Score::Mate(_)) {
-                assert_eq!(*drop, 0);
+                assert_eq!(next.drop_cp, 0);
             }
-            assert_eq!(*next, if best == last { count + 1 } else { 0 });
+            assert_eq!(
+                next.stability,
+                if best == last {
+                    previous.stability + 1
+                } else {
+                    0
+                }
+            );
         }
 
         // Interrupt the second depth of a fresh search on the same worker.
@@ -1157,10 +1167,10 @@ mod tests {
                 ..Limits::default()
             },
             |r| {
-                stopped.push((r.depth, r.stability, r.drop_cp));
+                stopped.push(r.timing);
             },
         );
-        assert_eq!(stopped, [(1, 0, 0), (1, 0, 0)]);
+        assert_eq!(stopped, [first, first]);
     }
 
     #[test]
@@ -1170,7 +1180,7 @@ mod tests {
         let mut previous = None;
         for (depth, (best, expected)) in (1..).zip([(a, 0), (a, 1), (a, 2), (b, 0), (b, 1)]) {
             let iteration = Iteration::new(previous.as_ref(), depth, 1, DRAW, &[best]);
-            assert_eq!(iteration.stability, expected);
+            assert_eq!(iteration.timing.stability, expected);
             previous = Some(iteration);
         }
     }
