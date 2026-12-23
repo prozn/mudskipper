@@ -190,6 +190,26 @@ struct Bucket([Slot; BUCKET_ENTRIES]);
 
 const _: () = assert!(size_of::<Bucket>() == 64, "a bucket fills one cache line");
 
+#[cfg(target_arch = "x86_64")]
+mod prefetch {
+    //! The x86-64 intrinsic lets the CPU fetch a bucket while the worker prepares the child.
+    #![expect(unsafe_code, reason = "the cache hint requires an unsafe intrinsic")]
+    #![deny(unsafe_op_in_unsafe_fn)]
+
+    use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+    use std::ptr;
+
+    use super::Bucket;
+
+    /// Uses the T0 hint to request the bucket in all cache levels, including L1,
+    /// because the child may probe it as soon as it enters the search.
+    pub(super) fn bucket(bucket: &Bucket) {
+        // SAFETY: SSE is part of the x86-64 baseline. The pointer comes from a live
+        // bucket and the hint neither reads its entries nor writes to them.
+        unsafe { _mm_prefetch::<_MM_HINT_T0>(ptr::from_ref(bucket).cast()) }
+    }
+}
+
 /// The table's storage, shared by every handle.
 struct Table {
     buckets: Box<[Bucket]>,
@@ -230,6 +250,14 @@ impl TranspositionTable {
     /// Starts a new generation, so that entries from earlier searches are replaced first.
     pub(super) fn new_search(&self) {
         self.0.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Hints that the next probe will use the bucket for `key`. A no-op outside x86-64.
+    pub(super) fn prefetch(&self, key: Key) {
+        #[cfg(target_arch = "x86_64")]
+        prefetch::bucket(self.bucket(key.bits()));
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (self, key);
     }
 
     /// Returns what is stored for the position with `key`, found `ply` plies from the
