@@ -101,6 +101,8 @@ pub struct Worker {
     accumulators: AccumulatorStack,
     nodes: u64,
     root_nodes: RootNodes,
+    #[cfg(test)]
+    root_visits: u64,
     seldepth: usize,
     limits: Limits,
     /// When the search started.
@@ -129,6 +131,8 @@ impl Worker {
             accumulators: AccumulatorStack::new(MAX_PLY + 1),
             nodes: 0,
             root_nodes: RootNodes::default(),
+            #[cfg(test)]
+            root_visits: 0,
             seldepth: 0,
             limits: Limits::default(),
             start: Instant::now(),
@@ -170,6 +174,10 @@ impl Worker {
         self.reductions.refresh();
         self.nodes = 0;
         self.root_nodes.clear();
+        #[cfg(test)]
+        {
+            self.root_visits = 0;
+        }
         self.seldepth = 0;
         self.limits = limits;
         self.interruptible = false;
@@ -710,6 +718,10 @@ impl Worker {
             return Some(DRAW);
         }
         self.nodes += 1;
+        #[cfg(test)]
+        if ply == 0 {
+            self.root_visits += 1;
+        }
         self.seldepth = self.seldepth.max(ply);
         if ply > 0 && self.is_draw(board, ply) {
             return Some(DRAW);
@@ -1016,6 +1028,11 @@ impl RootNodes {
         }
     }
 
+    #[cfg(test)]
+    fn total(&self) -> u64 {
+        self.0.iter().map(|(_, nodes)| nodes).sum()
+    }
+
     fn share_percent(&self, best: Move) -> u32 {
         let mut best_nodes = 0;
         let mut total = 0;
@@ -1148,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn stability_only_advances_on_completed_depths() {
+    fn aspiration_retries_count_toward_node_share_but_do_not_advance_stability() {
         // The mate in four fails high when the search first proves it.
         let game = Game::new(Board::from_fen("8/8/6k1/8/8/8/R7/1R4K1 w - - 0 1").unwrap());
         let mut worker = Worker::new(StopFlag::new(), TranspositionTable::new(1));
@@ -1164,6 +1181,13 @@ mod tests {
             },
         );
         assert_eq!(reports.len(), 14);
+        // Each attempt visits the root once. Every other node must belong to
+        // exactly one move, including work from earlier depths and failed windows.
+        assert!(
+            worker.root_visits > reports.len() as u64,
+            "expected an aspiration retry"
+        );
+        assert_eq!(worker.root_nodes.total(), worker.nodes - worker.root_visits);
         assert_eq!(reports[0].2, 0);
         assert!(
             reports.array_windows().any(|[previous, current]| {
@@ -1186,10 +1210,34 @@ mod tests {
                 ..Limits::default()
             },
             |r| {
-                stopped.push((r.depth, r.stability));
+                stopped.push((r.depth, r.stability, r.node_share, r.nodes));
             },
         );
-        assert_eq!(stopped, [(1, 0), (1, 0)]);
+        let [(1, 0, completed, before), (1, 0, repeated, after)] = stopped[..] else {
+            panic!("expected a repeated depth-one report: {stopped:?}");
+        };
+        assert!(after > before, "second depth did no work: {stopped:?}");
+        assert_eq!(repeated, completed, "interrupted depth changed the share");
+    }
+
+    #[test]
+    fn node_share_follows_the_leader_across_depths_and_distinguishes_promotions() {
+        let board = Board::from_fen("7k/P7/8/8/8/8/8/7K w - - 0 1").unwrap();
+        let moves = board.legal_moves();
+        let mut promotions = moves.iter().copied().filter(|mv| mv.promotion().is_some());
+        let a = promotions.next().expect("first promotion");
+        let b = promotions.next().expect("second promotion");
+        let mut work = RootNodes::default();
+        work.add(a, 30);
+        work.add(b, 10);
+        let first = Iteration::new(None, 1, 1, DRAW, &[a], &work);
+        assert_eq!(first.node_share, 75);
+
+        // The new leader took 50 of 60 nodes this depth, but 60 of 100 overall.
+        work.add(a, 10);
+        work.add(b, 50);
+        let second = Iteration::new(Some(&first), 2, 2, DRAW, &[b], &work);
+        assert_eq!(second.node_share, 60);
     }
 
     #[test]
