@@ -169,7 +169,7 @@ impl Worker {
         self.killers = Killers::new();
         self.reductions.refresh();
         self.nodes = 0;
-        self.root_nodes.0.clear();
+        self.root_nodes.clear();
         self.seldepth = 0;
         self.limits = limits;
         self.interruptible = false;
@@ -1004,6 +1004,10 @@ fn bound(best: i32, window: Window) -> Bound {
 struct RootNodes(Vec<(Move, u64)>);
 
 impl RootNodes {
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
     fn add(&mut self, mv: Move, nodes: u64) {
         if let Some((_, count)) = self.0.iter_mut().find(|(m, _)| *m == mv) {
             *count += nodes;

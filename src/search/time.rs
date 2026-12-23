@@ -84,7 +84,9 @@ pub struct TimeLimit {
 }
 
 impl TimeLimit {
-    /// The first completed iteration has no preceding move to compare against.
+    /// Returns the soft limit after a completed iteration. For clock searches,
+    /// the best move's node share (0–100%) applies from the first iteration.
+    /// Stability applies from the second, once there is a previous move to compare.
     pub(super) fn soft_after(self, stability: Option<u32>, share: u32) -> Duration {
         self.soft_after_with(
             stability,
