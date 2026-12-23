@@ -20,8 +20,12 @@ else
     OUT := $(EXE)
 endif
 
+# Set through RUSTFLAGS so that it reaches the library too: flags after `cargo rustc --`
+# reach only the binary's own crate, and the library's `cfg(target_feature)` would then
+# leave out the AVX2 evaluation.
 ifneq ($(CPU),)
-    CPU_FLAGS := -C target-cpu=$(CPU)
+    override RUSTFLAGS += -C target-cpu=$(CPU)
+    export RUSTFLAGS
 endif
 
 ifneq ($(FEATURES),)
@@ -59,7 +63,7 @@ endif
 .PHONY: default net clean FORCE
 
 default: $(NET_PREREQ)
-	cargo rustc --release --bin mudskipper $(FEATURE_FLAGS) -- $(CPU_FLAGS) --emit link=$(OUT)
+	cargo rustc --release --bin mudskipper $(FEATURE_FLAGS) -- --emit link=$(OUT)
 
 # Fetches networks/default.bin only when it is missing or holds another network, so that
 # an unchanged network does not rebuild. The name is recorded once the download succeeds.

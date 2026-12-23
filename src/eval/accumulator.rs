@@ -2,6 +2,7 @@
 //! move by move.
 
 use super::network::{INPUTS, NETWORK, QA, QB, Row, SCALE};
+use super::screlu;
 use crate::chess::{Board, Colour, Move, Piece, PieceType, Square};
 
 /// The hidden layer of one position, from each side's perspective, before activation.
@@ -42,8 +43,8 @@ impl Accumulator {
         let network = &*NETWORK;
         let us = &self.perspectives[side_to_move.index()];
         let them = &self.perspectives[(!side_to_move).index()];
-        let sum = screlu_dot(us, &network.output_weights[0])
-            + screlu_dot(them, &network.output_weights[1]);
+        let sum = screlu::dot(us, &network.output_weights[0])
+            + screlu::dot(them, &network.output_weights[1]);
         (sum / i32::from(QA) + i32::from(network.output_bias)) * SCALE / (i32::from(QA) * QB)
     }
 
@@ -158,22 +159,6 @@ fn feature(perspective: Colour, piece: Piece, square: Square) -> usize {
         Colour::Black => ((!piece.colour()).index(), square.index() ^ 0b11_1000),
     };
     side * INPUTS_PER_SIDE + piece.piece_type().index() * Square::ALL.len() + square
-}
-
-/// The dot product of `weights` with the squared clamped activation of `values`, scaled
-/// by `QA² · QB`.
-fn screlu_dot(values: &Row, weights: &Row) -> i32 {
-    values
-        .0
-        .iter()
-        .zip(&weights.0)
-        .map(|(&value, &weight)| {
-            let value = value.clamp(0, QA);
-            // value · weight fits in an i16 because training clips the output weights
-            // to ±1.98, so |weight| ≤ 127 and |value · weight| ≤ 32,385.
-            i32::from(value * weight) * i32::from(value)
-        })
-        .sum()
 }
 
 /// One [`Accumulator`] per ply of the current line, heap-allocated, which a search

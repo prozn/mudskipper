@@ -6,6 +6,7 @@
 
 mod accumulator;
 mod network;
+mod screlu;
 
 pub use accumulator::{Accumulator, AccumulatorStack};
 
