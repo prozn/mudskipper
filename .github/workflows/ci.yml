@@ -44,6 +44,16 @@ jobs:
       # Runs every test, including datagen's and the Tune build's.
       - name: Test
         run: cargo test --locked --features datagen,tune
+      # The builds above are portable, so they leave out the AVX2 evaluation. x86-64-v3 is
+      # the lowest generic CPU level that includes AVX2.
+      - name: Clippy (AVX2)
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test (AVX2)
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+        run: cargo test --locked --lib eval::
       - name: Docs
         if: runner.os == 'Linux'
         run: cargo doc --no-deps --locked --features datagen,tune

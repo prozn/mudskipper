@@ -98,13 +98,14 @@ git switch main          && make EXE=mudskipper-main CPU=native
 git switch my-change     && make EXE=mudskipper-dev  CPU=native
 ```
 
-`CPU=native` passes `-C target-cpu=native` to rustc. A native binary may crash with an
-illegal instruction on a different CPU, so never distribute one.
+`CPU=native` adds `-C target-cpu=native` to `RUSTFLAGS`, which on an x86-64 CPU with AVX2
+also selects the AVX2 evaluation. A native binary may crash with an illegal instruction on
+a different CPU, so never distribute one.
 
-The equivalent without `make` is:
+The equivalent without `make`, in a Unix shell, is:
 
 ```sh
-cargo rustc --release --bin mudskipper -- -C target-cpu=native --emit link=mudskipper-dev
+RUSTFLAGS="-C target-cpu=native" cargo rustc --release --bin mudskipper -- --emit link=mudskipper-dev
 ```
 
 ## Datagen
