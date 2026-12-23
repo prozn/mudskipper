@@ -294,4 +294,13 @@ search_params! {
     /// the clock cannot run out on a single move. Tuned by SPSA with group T (#99) from a
     /// hand-picked 75.
     CEILING_PERCENT: 73, 30..=90, c_end 3.0;
+
+    /// Percentage of the original soft time allowed after a best-move change.
+    STABILITY_CHANGE_PERCENT: 120, 105..=150, c_end 3.0;
+
+    /// Percentage points removed per consecutive best-move agreement.
+    STABILITY_STEP_PERCENT: 10, 5..=20, c_end 1.0;
+
+    /// Minimum percentage of the original soft time for a settled best move.
+    STABILITY_FLOOR_PERCENT: 80, 60..=95, c_end 3.0;
 }
