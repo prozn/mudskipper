@@ -72,13 +72,15 @@ const GROUP_D: [(&str, i32, i32, i32); 8] = [
     ("LMR_FULL_DEPTH_MOVES", 4, 1, 8),
 ];
 
-/// Group T, the time management constants #99 made **Search parameters**, the shares
-/// in per cent, with the defaults tuned in #99: name, default, min and max. They don't touch a search to a fixed depth.
-const TIME_MANAGEMENT: [(&str, i32, i32, i32); 4] = [
+/// Group T parameters do not affect a fixed-depth search without a clock.
+const TIME_MANAGEMENT: [(&str, i32, i32, i32); 7] = [
     ("DEFAULT_MOVES_TO_GO", 33, 10, 60),
     ("INCREMENT_PERCENT", 76, 25, 125),
     ("OVERRUN_PERCENT", 335, 100, 600),
     ("CEILING_PERCENT", 73, 30, 90),
+    ("STABILITY_CHANGE_PERCENT", 120, 105, 150),
+    ("STABILITY_STEP_PERCENT", 10, 5, 20),
+    ("STABILITY_FLOOR_PERCENT", 80, 60, 95),
 ];
 
 /// The **Search parameters** that shape the search itself: group A, group B, the history

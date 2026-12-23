@@ -53,6 +53,9 @@ pub struct Limits {
 /// Progress of a search, reported after each completed iteration and when it stops.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report<'pv> {
+    /// Consecutive completed iterations agreeing with the preceding root best move.
+    #[cfg(test)]
+    stability: u32,
     /// The depth of the last completed iteration.
     pub depth: u32,
     /// The deepest ply reached, counting quiescence search.
@@ -173,7 +176,9 @@ impl Worker {
         let mut completed: Option<Iteration> = None;
         let mut previous_score = None;
         for depth in 1..=max_depth {
-            if self.interruptible && (self.stop.is_raised() || self.soft_limit_is_reached()) {
+            if let Some(last) = &completed
+                && (self.stop.is_raised() || self.soft_limit_is_reached(last))
+            {
                 break;
             }
             let score = self.search_root(board, depth, previous_score);
@@ -181,12 +186,13 @@ impl Worker {
                 break;
             }
             previous_score = Some(score);
-            let iteration = Iteration {
+            let iteration = Iteration::new(
+                completed.as_ref(),
                 depth,
-                seldepth: self.seldepth,
-                score: Score::from_internal(score),
-                pv: self.pv.line(0).to_vec(),
-            };
+                self.seldepth,
+                score,
+                self.pv.line(0),
+            );
             best_move = iteration.pv[0];
             report(&iteration.report(self.nodes, self.start.elapsed(), self.tt.hashfull()));
             completed = Some(iteration);
@@ -685,14 +691,13 @@ impl Worker {
 
     /// Reports whether the soft node limit or the soft time limit says to start no new
     /// iteration.
-    fn soft_limit_is_reached(&self) -> bool {
+    fn soft_limit_is_reached(&self, last: &Iteration) -> bool {
         self.limits
             .soft_nodes
             .is_some_and(|limit| self.nodes >= limit)
-            || self
-                .limits
-                .time
-                .is_some_and(|time| self.start.elapsed() >= time.soft)
+            || self.limits.time.is_some_and(|time| {
+                self.start.elapsed() >= time.soft_after((last.depth > 1).then_some(last.stability))
+            })
     }
 
     /// Reports whether the time limit says to stop at once.
@@ -992,6 +997,7 @@ fn bound(best: i32, window: Window) -> Bound {
 /// The result of a completed iteration of iterative deepening.
 #[derive(Debug)]
 struct Iteration {
+    stability: u32,
     depth: u32,
     seldepth: usize,
     score: Score,
@@ -999,10 +1005,27 @@ struct Iteration {
 }
 
 impl Iteration {
+    /// Only an exact, completed root search contributes to best-move stability.
+    fn new(previous: Option<&Self>, depth: u32, seldepth: usize, score: i32, pv: &[Move]) -> Self {
+        let stability = match previous {
+            Some(last) if last.pv[0] == pv[0] => last.stability + 1,
+            _ => 0,
+        };
+        Self {
+            depth,
+            seldepth,
+            score: Score::from_internal(score),
+            pv: pv.to_vec(),
+            stability,
+        }
+    }
+
     /// Reports this iteration with the search's current node count, elapsed time and
     /// transposition table fill.
     fn report(&self, nodes: u64, elapsed: Duration, hashfull: u32) -> Report<'_> {
         Report {
+            #[cfg(test)]
+            stability: self.stability,
             depth: self.depth,
             seldepth: self.seldepth,
             score: self.score,
@@ -1055,6 +1078,63 @@ impl PvTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stability_only_advances_on_completed_depths() {
+        // The mate in four fails high when the search first proves it.
+        let game = Game::new(Board::from_fen("8/8/6k1/8/8/8/R7/1R4K1 w - - 0 1").unwrap());
+        let mut worker = Worker::new(StopFlag::new(), TranspositionTable::new(1));
+        let mut reports = Vec::new();
+        worker.search(
+            &game,
+            Limits {
+                depth: Some(14),
+                ..Limits::default()
+            },
+            |r| {
+                reports.push((r.depth, r.pv[0], r.stability, r.score));
+            },
+        );
+        assert_eq!(reports.len(), 14);
+        assert_eq!(reports[0].2, 0);
+        assert!(
+            reports.array_windows().any(|[previous, current]| {
+                current.0 >= ASPIRATION_MIN_DEPTH.get() as u32
+                    && matches!(previous.3, Score::Centipawns(_))
+                    && current.3 == Score::Mate(4)
+            }),
+            "expected a fail-high from centipawns to mate: {reports:?}"
+        );
+        for [(_, last, count, _), (_, best, next, _)] in reports.array_windows() {
+            assert_eq!(*next, if best == last { count + 1 } else { 0 });
+        }
+
+        // Interrupt the second depth of a fresh search on the same worker.
+        let mut stopped = Vec::new();
+        worker.search(
+            &game,
+            Limits {
+                nodes: Some(50),
+                ..Limits::default()
+            },
+            |r| {
+                stopped.push((r.depth, r.stability));
+            },
+        );
+        assert_eq!(stopped, [(1, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn stability_counts_consecutive_agreements_in_this_search() {
+        let moves = Board::startpos().legal_moves();
+        let (a, b) = (moves[0], moves[1]);
+        let mut previous = None;
+        for (depth, (best, expected)) in (1..).zip([(a, 0), (a, 1), (a, 2), (b, 0), (b, 1)]) {
+            let iteration = Iteration::new(previous.as_ref(), depth, 1, DRAW, &[best]);
+            assert_eq!(iteration.stability, expected);
+            previous = Some(iteration);
+        }
+    }
 
     #[test]
     fn soft_node_limit_finishes_the_crossing_iteration_and_starts_no_other() {

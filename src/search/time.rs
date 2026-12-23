@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::params::{
     CEILING_PERCENT, DEFAULT_MOVES_TO_GO, INCREMENT_PERCENT, OVERRUN_PERCENT, Param,
+    STABILITY_CHANGE_PERCENT, STABILITY_FLOOR_PERCENT, STABILITY_STEP_PERCENT,
 };
 
 /// The **Search parameters** that share out the clock (group T), as whole numbers.
@@ -19,17 +20,18 @@ struct TimeParams {
     ceiling_percent: u32,
 }
 
+fn time_param(param: &Param) -> u32 {
+    u32::try_from(param.get()).expect("every range in group T starts above zero")
+}
+
 impl TimeParams {
     /// Returns the parameters' current values.
     fn current() -> Self {
-        let get = |param: &Param| {
-            u32::try_from(param.get()).expect("every range in group T starts above zero")
-        };
         Self {
-            default_moves_to_go: get(&DEFAULT_MOVES_TO_GO),
-            increment_percent: get(&INCREMENT_PERCENT),
-            overrun_percent: get(&OVERRUN_PERCENT),
-            ceiling_percent: get(&CEILING_PERCENT),
+            default_moves_to_go: time_param(&DEFAULT_MOVES_TO_GO),
+            increment_percent: time_param(&INCREMENT_PERCENT),
+            overrun_percent: time_param(&OVERRUN_PERCENT),
+            ceiling_percent: time_param(&CEILING_PERCENT),
         }
     }
 }
@@ -50,26 +52,45 @@ pub struct Clock {
     pub moves_to_go: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimeControl {
+    Clock,
+    Movetime,
+}
+
 /// How long a search may run.
 ///
 /// The search always completes its first iteration, however little time it is given, so
 /// that it returns a searched move rather than an arbitrary one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimeLimit {
-    /// Once this much time has passed, the search starts no new iteration.
-    pub(super) soft: Duration,
+    control: TimeControl,
+    /// Original budget before adjusting for best-move stability.
+    soft: Duration,
     /// Once this much time has passed, the search stops, even in the middle of an
     /// iteration.
     pub(super) hard: Duration,
 }
 
 impl TimeLimit {
+    /// The first completed iteration has no preceding move to compare against.
+    pub(super) fn soft_after(self, stability: Option<u32>) -> Duration {
+        let (TimeControl::Clock, Some(count)) = (self.control, stability) else {
+            return self.soft;
+        };
+        let percent = time_param(&STABILITY_CHANGE_PERCENT)
+            .saturating_sub(count.saturating_mul(time_param(&STABILITY_STEP_PERCENT)))
+            .max(time_param(&STABILITY_FLOOR_PERCENT));
+        percent_of(self.soft, percent).min(self.hard)
+    }
+
     /// Returns the limit for a search given `movetime` to move, keeping `overhead` back
     /// for communication delays.
     #[must_use]
     pub fn movetime(movetime: Duration, overhead: Duration) -> Self {
         let time = movetime.saturating_sub(overhead);
         Self {
+            control: TimeControl::Movetime,
             soft: time,
             hard: time,
         }
@@ -99,6 +120,7 @@ impl TimeLimit {
         let planned = available / moves + percent_of(clock.increment, params.increment_percent);
         let soft = planned.min(ceiling);
         Self {
+            control: TimeControl::Clock,
             soft,
             hard: percent_of(soft, params.overrun_percent).min(ceiling),
         }
@@ -110,6 +132,52 @@ mod tests {
     use super::*;
 
     const NO_OVERHEAD: Duration = Duration::ZERO;
+
+    #[test]
+    fn only_a_clock_can_shrink_at_the_ceiling() {
+        let clock = Clock {
+            time: secs(4),
+            moves_to_go: Some(1),
+            ..Clock::default()
+        };
+        let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
+        assert_eq!(limit.soft_after(Some(0)), secs(3));
+        assert_eq!(limit.soft_after(Some(4)), millis(2400));
+        assert_eq!(limit.hard, secs(3));
+        let fixed = TimeLimit::movetime(secs(3), NO_OVERHEAD);
+        assert_eq!(fixed.soft_after(Some(4)), secs(3));
+        let zero = TimeLimit::clock_with(Clock::default(), NO_OVERHEAD, HAND_PICKED);
+        assert_eq!(zero.soft_after(Some(0)), Duration::ZERO);
+        let tight = TimeParams {
+            overrun_percent: 110,
+            ..HAND_PICKED
+        };
+        let clock = Clock {
+            time: secs(30),
+            ..Clock::default()
+        };
+        let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, tight);
+        assert_eq!(limit.soft_after(Some(0)), millis(1100));
+    }
+    #[test]
+    fn stability_scales_the_original_clock_budget() {
+        let clock = Clock {
+            time: secs(30),
+            ..Clock::default()
+        };
+        let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
+        assert_eq!(limit.soft_after(None), secs(1));
+        for (count, ms) in [
+            (1, 1100),
+            (2, 1000),
+            (3, 900),
+            (4, 800),
+            (15, 800),
+            (0, 1200),
+        ] {
+            assert_eq!(limit.soft_after(Some(count)), millis(ms), "count {count}");
+        }
+    }
 
     /// The values chosen by hand before #99: thirty moves, three quarters of the
     /// increment, an overrun of three times and a ceiling of three quarters. Fixed here,
