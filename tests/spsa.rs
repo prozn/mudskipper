@@ -129,7 +129,7 @@ fn spsa_prints_one_openbench_line_per_search_parameter_matching_uci() {
 #[cfg(feature = "tune")]
 #[test]
 fn spsa_prints_each_search_parameter_step_size() {
-    const C_END: [(&str, f64); 44] = [
+    const C_END: [(&str, f64); 48] = [
         ("RFP_MARGIN", 7.0),
         ("FP_BASE_MARGIN", 12.0),
         ("FP_DEPTH_MARGIN", 7.0),
@@ -174,6 +174,10 @@ fn spsa_prints_each_search_parameter_step_size() {
         ("STABILITY_CHANGE_PERCENT", 3.0),
         ("STABILITY_STEP_PERCENT", 1.0),
         ("STABILITY_FLOOR_PERCENT", 3.0),
+        ("SCORE_DROP_MIN_DEPTH", 0.5),
+        ("SCORE_DROP_DEAD_ZONE_CP", 2.0),
+        ("SCORE_DROP_FULL_CP", 5.0),
+        ("SCORE_DROP_MAX_BONUS_PERCENT", 2.0),
     ];
     let lines = spsa_lines();
     for (name, c_end) in C_END {

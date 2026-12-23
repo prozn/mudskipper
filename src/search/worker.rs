@@ -56,6 +56,8 @@ pub struct Report<'pv> {
     /// Consecutive completed iterations agreeing with the preceding root best move.
     #[cfg(test)]
     stability: u32,
+    #[cfg(test)]
+    drop_cp: u32,
     /// The depth of the last completed iteration.
     pub depth: u32,
     /// The deepest ply reached, counting quiescence search.
@@ -696,7 +698,7 @@ impl Worker {
             .soft_nodes
             .is_some_and(|limit| self.nodes >= limit)
             || self.limits.time.is_some_and(|time| {
-                self.start.elapsed() >= time.soft_after((last.depth > 1).then_some(last.stability))
+                self.start.elapsed() >= time.soft_after(last.depth, last.stability, last.drop_cp)
             })
     }
 
@@ -997,6 +999,7 @@ fn bound(best: i32, window: Window) -> Bound {
 /// The result of a completed iteration of iterative deepening.
 #[derive(Debug)]
 struct Iteration {
+    drop_cp: u32,
     stability: u32,
     depth: u32,
     seldepth: usize,
@@ -1005,16 +1008,24 @@ struct Iteration {
 }
 
 impl Iteration {
-    /// Only an exact, completed root search contributes to best-move stability.
+    /// Only an exact, completed root search contributes to stability and score drop.
     fn new(previous: Option<&Self>, depth: u32, seldepth: usize, score: i32, pv: &[Move]) -> Self {
         let stability = match previous {
             Some(last) if last.pv[0] == pv[0] => last.stability + 1,
             _ => 0,
         };
+        let score = Score::from_internal(score);
+        let drop_cp = match (previous.map(|last| last.score), score) {
+            (Some(Score::Centipawns(before)), Score::Centipawns(now)) if before > now => {
+                before.abs_diff(now)
+            }
+            _ => 0,
+        };
         Self {
             depth,
             seldepth,
-            score: Score::from_internal(score),
+            score,
+            drop_cp,
             pv: pv.to_vec(),
             stability,
         }
@@ -1026,6 +1037,8 @@ impl Iteration {
         Report {
             #[cfg(test)]
             stability: self.stability,
+            #[cfg(test)]
+            drop_cp: self.drop_cp,
             depth: self.depth,
             seldepth: self.seldepth,
             score: self.score,
@@ -1080,7 +1093,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stability_only_advances_on_completed_depths() {
+    fn score_drop_compares_only_adjacent_centipawn_scores() {
+        let moves = Board::startpos().legal_moves();
+        let (a, b) = (moves[0], moves[1]);
+        let mate = -score::mated_in(5);
+        let mut previous = None;
+        for (depth, (best, score, expected)) in (1..).zip([
+            (a, -20, 0),
+            (a, 100, 0),
+            (a, 68, 32),
+            (b, -32, 100),
+            (b, -32, 0),
+            (b, mate, 0),
+            (a, 0, 0),
+            (a, -mate, 0),
+            (a, 0, 0),
+        ]) {
+            let iteration = Iteration::new(previous.as_ref(), depth, 1, score, &[best]);
+            assert_eq!(iteration.drop_cp, expected, "depth {depth}");
+            previous = Some(iteration);
+        }
+    }
+
+    #[test]
+    fn clock_evidence_only_advances_on_completed_depths() {
         // The mate in four fails high when the search first proves it.
         let game = Game::new(Board::from_fen("8/8/6k1/8/8/8/R7/1R4K1 w - - 0 1").unwrap());
         let mut worker = Worker::new(StopFlag::new(), TranspositionTable::new(1));
@@ -1092,11 +1128,11 @@ mod tests {
                 ..Limits::default()
             },
             |r| {
-                reports.push((r.depth, r.pv[0], r.stability, r.score));
+                reports.push((r.depth, r.pv[0], r.stability, r.score, r.drop_cp));
             },
         );
         assert_eq!(reports.len(), 14);
-        assert_eq!(reports[0].2, 0);
+        assert_eq!((reports[0].2, reports[0].4), (0, 0));
         assert!(
             reports.array_windows().any(|[previous, current]| {
                 current.0 >= ASPIRATION_MIN_DEPTH.get() as u32
@@ -1105,7 +1141,10 @@ mod tests {
             }),
             "expected a fail-high from centipawns to mate: {reports:?}"
         );
-        for [(_, last, count, _), (_, best, next, _)] in reports.array_windows() {
+        for [(_, last, count, before, _), (_, best, next, now, drop)] in reports.array_windows() {
+            if matches!(before, Score::Mate(_)) || matches!(now, Score::Mate(_)) {
+                assert_eq!(*drop, 0);
+            }
             assert_eq!(*next, if best == last { count + 1 } else { 0 });
         }
 
@@ -1118,10 +1157,10 @@ mod tests {
                 ..Limits::default()
             },
             |r| {
-                stopped.push((r.depth, r.stability));
+                stopped.push((r.depth, r.stability, r.drop_cp));
             },
         );
-        assert_eq!(stopped, [(1, 0), (1, 0)]);
+        assert_eq!(stopped, [(1, 0, 0), (1, 0, 0)]);
     }
 
     #[test]

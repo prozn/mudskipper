@@ -85,6 +85,9 @@ A **Network** trained on a small amount of **Training data** to prove the pipeli
 
 ## Search
 
+**Score drop**:
+The decrease in the root side’s score, measured in centipawns, from one completed iteration to the next in the same search. The best move may change between the two iterations.
+
 **Transposition table**:
 A table, shared by every search thread, that remembers results from positions already searched, keyed by Zobrist key. Reaching the same position by a different move order then reuses that work. Its size is set by the `Hash` option.
 _Avoid_: Hash table, hash (except as the UCI option's name), TT (in prose)

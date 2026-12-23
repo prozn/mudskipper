@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use super::params::{
     CEILING_PERCENT, DEFAULT_MOVES_TO_GO, INCREMENT_PERCENT, OVERRUN_PERCENT, Param,
-    STABILITY_CHANGE_PERCENT, STABILITY_FLOOR_PERCENT, STABILITY_STEP_PERCENT,
+    SCORE_DROP_DEAD_ZONE_CP, SCORE_DROP_FULL_CP, SCORE_DROP_MAX_BONUS_PERCENT,
+    SCORE_DROP_MIN_DEPTH, STABILITY_CHANGE_PERCENT, STABILITY_FLOOR_PERCENT,
+    STABILITY_STEP_PERCENT,
 };
 
 /// The **Search parameters** that share out the clock (group T), as whole numbers.
@@ -20,16 +22,20 @@ struct TimeParams {
     ceiling_percent: u32,
 }
 
-/// Percentages applied to the original soft budget between iterations.
+/// Adjustments applied to the original soft budget between iterations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct StabilityParams {
+struct ScalingParams {
     change: u32,
     step: u32,
     floor: u32,
+    min_depth: u32,
+    dead_zone_cp: u32,
+    full_drop_cp: u32,
+    max_bonus: u32,
 }
 
 fn time_param(param: &Param) -> u32 {
-    u32::try_from(param.get()).expect("every range in group T starts above zero")
+    u32::try_from(param.get()).expect("group T parameters are nonnegative")
 }
 
 impl TimeParams {
@@ -73,7 +79,7 @@ enum TimeControl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimeLimit {
     control: TimeControl,
-    /// Original budget before adjusting for best-move stability.
+    /// Original budget before adjusting for stability and score drop.
     soft: Duration,
     /// Once this much time has passed, the search stops, even in the middle of an
     /// iteration.
@@ -82,26 +88,46 @@ pub struct TimeLimit {
 
 impl TimeLimit {
     /// The first completed iteration has no preceding move to compare against.
-    pub(super) fn soft_after(self, stability: Option<u32>) -> Duration {
+    pub(super) fn soft_after(self, depth: u32, stability: u32, drop_cp: u32) -> Duration {
         self.soft_after_with(
+            depth,
             stability,
-            StabilityParams {
+            drop_cp,
+            ScalingParams {
                 change: time_param(&STABILITY_CHANGE_PERCENT),
                 step: time_param(&STABILITY_STEP_PERCENT),
                 floor: time_param(&STABILITY_FLOOR_PERCENT),
+                min_depth: time_param(&SCORE_DROP_MIN_DEPTH),
+                dead_zone_cp: time_param(&SCORE_DROP_DEAD_ZONE_CP),
+                full_drop_cp: time_param(&SCORE_DROP_FULL_CP),
+                max_bonus: time_param(&SCORE_DROP_MAX_BONUS_PERCENT),
             },
         )
     }
 
-    fn soft_after_with(self, stability: Option<u32>, params: StabilityParams) -> Duration {
-        let (TimeControl::Clock, Some(count)) = (self.control, stability) else {
+    fn soft_after_with(
+        self,
+        depth: u32,
+        stability: u32,
+        drop_cp: u32,
+        params: ScalingParams,
+    ) -> Duration {
+        if self.control == TimeControl::Movetime || depth < 2 {
             return self.soft;
-        };
+        }
         let percent = params
             .change
-            .saturating_sub(count.saturating_mul(params.step))
+            .saturating_sub(stability.saturating_mul(params.step))
             .max(params.floor);
-        percent_of(self.soft, percent).min(self.hard)
+        let bonus = if depth >= params.min_depth {
+            // The tuning ranges keep full_drop_cp strictly above dead_zone_cp.
+            let span = params.full_drop_cp - params.dead_zone_cp;
+            let excess = drop_cp.saturating_sub(params.dead_zone_cp).min(span);
+            params.max_bonus * excess / span
+        } else {
+            0
+        };
+        percent_of(percent_of(self.soft, percent), 100 + bonus).min(self.hard)
     }
 
     /// Returns the limit for a search given `movetime` to move, keeping `overhead` back
@@ -154,6 +180,37 @@ mod tests {
     const NO_OVERHEAD: Duration = Duration::ZERO;
 
     #[test]
+    fn score_drop_extends_only_the_next_clock_budget() {
+        let clock = Clock {
+            time: secs(30),
+            ..Clock::default()
+        };
+        let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
+        assert_eq!(limit.soft_after_with(3, 2, 100, FIXED_SCALING), secs(1));
+        for (drop, ms) in [
+            (0, 1000),
+            (15, 1000),
+            (18, 1000),
+            (32, 1050),
+            (66, 1150),
+            (100, 1250),
+            (150, 1250),
+            (0, 1000),
+        ] {
+            assert_eq!(
+                limit.soft_after_with(4, 2, drop, FIXED_SCALING),
+                millis(ms),
+                "drop {drop}"
+            );
+        }
+        assert_eq!(limit.soft_after_with(5, 4, 100, FIXED_SCALING), secs(1));
+        assert_eq!(
+            limit.soft_after_with(5, 0, 100, FIXED_SCALING),
+            millis(1500)
+        );
+    }
+
+    #[test]
     fn only_a_clock_can_shrink_at_the_ceiling() {
         let clock = Clock {
             time: secs(4),
@@ -161,17 +218,14 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
-        assert_eq!(limit.soft_after_with(Some(0), FIXED_STABILITY), secs(3));
-        assert_eq!(
-            limit.soft_after_with(Some(4), FIXED_STABILITY),
-            millis(2400)
-        );
+        assert_eq!(limit.soft_after_with(16, 0, 100, FIXED_SCALING), secs(3));
+        assert_eq!(limit.soft_after_with(16, 4, 0, FIXED_SCALING), millis(2400));
         assert_eq!(limit.hard, secs(3));
         let fixed = TimeLimit::movetime(secs(3), NO_OVERHEAD);
-        assert_eq!(fixed.soft_after_with(Some(4), FIXED_STABILITY), secs(3));
+        assert_eq!(fixed.soft_after_with(16, 4, 32, FIXED_SCALING), secs(3));
         let zero = TimeLimit::clock_with(Clock::default(), NO_OVERHEAD, HAND_PICKED);
         assert_eq!(
-            zero.soft_after_with(Some(0), FIXED_STABILITY),
+            zero.soft_after_with(16, 0, 100, FIXED_SCALING),
             Duration::ZERO
         );
         let tight = TimeParams {
@@ -184,7 +238,7 @@ mod tests {
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, tight);
         assert_eq!(
-            limit.soft_after_with(Some(0), FIXED_STABILITY),
+            limit.soft_after_with(16, 0, 100, FIXED_SCALING),
             millis(1100)
         );
     }
@@ -196,7 +250,7 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
-        assert_eq!(limit.soft_after_with(None, FIXED_STABILITY), secs(1));
+        assert_eq!(limit.soft_after_with(1, 0, 0, FIXED_SCALING), secs(1));
         for (count, ms) in [
             (1, 1100),
             (2, 1000),
@@ -206,7 +260,7 @@ mod tests {
             (0, 1200),
         ] {
             assert_eq!(
-                limit.soft_after_with(Some(count), FIXED_STABILITY),
+                limit.soft_after_with(16, count, 0, FIXED_SCALING),
                 millis(ms),
                 "count {count}"
             );
@@ -222,10 +276,14 @@ mod tests {
         ceiling_percent: 75,
     };
 
-    const FIXED_STABILITY: StabilityParams = StabilityParams {
+    const FIXED_SCALING: ScalingParams = ScalingParams {
         change: 120,
         step: 10,
         floor: 80,
+        min_depth: 4,
+        dead_zone_cp: 15,
+        full_drop_cp: 100,
+        max_bonus: 25,
     };
 
     fn secs(seconds: u64) -> Duration {
@@ -339,20 +397,30 @@ mod tests {
                 (&STABILITY_CHANGE_PERCENT, 130),
                 (&STABILITY_STEP_PERCENT, 15),
                 (&STABILITY_FLOOR_PERCENT, 70),
+                (&SCORE_DROP_MIN_DEPTH, 8),
+                (&SCORE_DROP_DEAD_ZONE_CP, 40),
+                (&SCORE_DROP_FULL_CP, 50),
+                (&SCORE_DROP_MAX_BONUS_PERCENT, 50),
             ];
             for (param, value) in params {
                 param.set(i32::try_from(value).expect("test values fit in i32"));
             }
             let tuned = TimeLimit::clock(clock, NO_OVERHEAD);
-            let scaled = [0, 1, 5].map(|count| tuned.soft_after(Some(count)));
-            let fixed = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED)
-                .soft_after_with(Some(1), FIXED_STABILITY);
+            let scaled = [0, 1, 5].map(|count| tuned.soft_after(6, count, 0));
+            let drops = [7, 8].map(|depth| tuned.soft_after(depth, 5, 45));
+            let fixed = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED).soft_after_with(
+                16,
+                1,
+                0,
+                FIXED_SCALING,
+            );
             for (param, _) in params {
                 param.set(param.default);
             }
             assert_eq!((tuned.soft, tuned.hard), (millis(3_800), millis(9_500)));
             assert_eq!(scaled, [millis(4940), millis(4370), millis(2660)]);
             assert_eq!(fixed, millis(3245));
+            assert_eq!(drops, [millis(2660), millis(3325)]);
         }
     }
 }

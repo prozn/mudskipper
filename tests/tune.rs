@@ -73,7 +73,7 @@ const GROUP_D: [(&str, i32, i32, i32); 8] = [
 ];
 
 /// Group T parameters do not affect a fixed-depth search without a clock.
-const TIME_MANAGEMENT: [(&str, i32, i32, i32); 7] = [
+const TIME_MANAGEMENT: [(&str, i32, i32, i32); 11] = [
     ("DEFAULT_MOVES_TO_GO", 33, 10, 60),
     ("INCREMENT_PERCENT", 76, 25, 125),
     ("OVERRUN_PERCENT", 335, 100, 600),
@@ -81,6 +81,10 @@ const TIME_MANAGEMENT: [(&str, i32, i32, i32); 7] = [
     ("STABILITY_CHANGE_PERCENT", 120, 105, 150),
     ("STABILITY_STEP_PERCENT", 10, 5, 20),
     ("STABILITY_FLOOR_PERCENT", 80, 60, 95),
+    ("SCORE_DROP_MIN_DEPTH", 4, 2, 8),
+    ("SCORE_DROP_DEAD_ZONE_CP", 15, 0, 40),
+    ("SCORE_DROP_FULL_CP", 100, 50, 200),
+    ("SCORE_DROP_MAX_BONUS_PERCENT", 25, 5, 50),
 ];
 
 /// The **Search parameters** that shape the search itself: group A, group B, the history

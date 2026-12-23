@@ -303,4 +303,16 @@ search_params! {
 
     /// Minimum percentage of the original soft time for a settled best move.
     STABILITY_FLOOR_PERCENT: 80, 60..=95, c_end 3.0;
+
+    /// First completed depth at which a score drop can extend the soft limit.
+    SCORE_DROP_MIN_DEPTH: 4, 2..=8, c_end 0.5;
+
+    /// Centipawns ignored before a score drop earns extra time.
+    SCORE_DROP_DEAD_ZONE_CP: 15, 0..=40, c_end 2.0;
+
+    /// Drop in centipawns earning the full bonus. Its range stays above the dead zone.
+    SCORE_DROP_FULL_CP: 100, 50..=200, c_end 5.0;
+
+    /// Largest bonus as a percentage of the stability-adjusted soft time.
+    SCORE_DROP_MAX_BONUS_PERCENT: 25, 5..=50, c_end 2.0;
 }
