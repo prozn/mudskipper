@@ -20,6 +20,14 @@ struct TimeParams {
     ceiling_percent: u32,
 }
 
+/// Percentages applied to the original soft budget between iterations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StabilityParams {
+    change: u32,
+    step: u32,
+    floor: u32,
+}
+
 fn time_param(param: &Param) -> u32 {
     u32::try_from(param.get()).expect("every range in group T starts above zero")
 }
@@ -75,12 +83,24 @@ pub struct TimeLimit {
 impl TimeLimit {
     /// The first completed iteration has no preceding move to compare against.
     pub(super) fn soft_after(self, stability: Option<u32>) -> Duration {
+        self.soft_after_with(
+            stability,
+            StabilityParams {
+                change: time_param(&STABILITY_CHANGE_PERCENT),
+                step: time_param(&STABILITY_STEP_PERCENT),
+                floor: time_param(&STABILITY_FLOOR_PERCENT),
+            },
+        )
+    }
+
+    fn soft_after_with(self, stability: Option<u32>, params: StabilityParams) -> Duration {
         let (TimeControl::Clock, Some(count)) = (self.control, stability) else {
             return self.soft;
         };
-        let percent = time_param(&STABILITY_CHANGE_PERCENT)
-            .saturating_sub(count.saturating_mul(time_param(&STABILITY_STEP_PERCENT)))
-            .max(time_param(&STABILITY_FLOOR_PERCENT));
+        let percent = params
+            .change
+            .saturating_sub(count.saturating_mul(params.step))
+            .max(params.floor);
         percent_of(self.soft, percent).min(self.hard)
     }
 
@@ -141,13 +161,19 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
-        assert_eq!(limit.soft_after(Some(0)), secs(3));
-        assert_eq!(limit.soft_after(Some(4)), millis(2400));
+        assert_eq!(limit.soft_after_with(Some(0), FIXED_STABILITY), secs(3));
+        assert_eq!(
+            limit.soft_after_with(Some(4), FIXED_STABILITY),
+            millis(2400)
+        );
         assert_eq!(limit.hard, secs(3));
         let fixed = TimeLimit::movetime(secs(3), NO_OVERHEAD);
-        assert_eq!(fixed.soft_after(Some(4)), secs(3));
+        assert_eq!(fixed.soft_after_with(Some(4), FIXED_STABILITY), secs(3));
         let zero = TimeLimit::clock_with(Clock::default(), NO_OVERHEAD, HAND_PICKED);
-        assert_eq!(zero.soft_after(Some(0)), Duration::ZERO);
+        assert_eq!(
+            zero.soft_after_with(Some(0), FIXED_STABILITY),
+            Duration::ZERO
+        );
         let tight = TimeParams {
             overrun_percent: 110,
             ..HAND_PICKED
@@ -157,8 +183,12 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, tight);
-        assert_eq!(limit.soft_after(Some(0)), millis(1100));
+        assert_eq!(
+            limit.soft_after_with(Some(0), FIXED_STABILITY),
+            millis(1100)
+        );
     }
+
     #[test]
     fn stability_scales_the_original_clock_budget() {
         let clock = Clock {
@@ -166,7 +196,7 @@ mod tests {
             ..Clock::default()
         };
         let limit = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED);
-        assert_eq!(limit.soft_after(None), secs(1));
+        assert_eq!(limit.soft_after_with(None, FIXED_STABILITY), secs(1));
         for (count, ms) in [
             (1, 1100),
             (2, 1000),
@@ -175,18 +205,27 @@ mod tests {
             (15, 800),
             (0, 1200),
         ] {
-            assert_eq!(limit.soft_after(Some(count)), millis(ms), "count {count}");
+            assert_eq!(
+                limit.soft_after_with(Some(count), FIXED_STABILITY),
+                millis(ms),
+                "count {count}"
+            );
         }
     }
 
-    /// The values chosen by hand before #99: thirty moves, three quarters of the
-    /// increment, an overrun of three times and a ceiling of three quarters. Fixed here,
-    /// rather than read from the **Search parameters**, so that a tune doesn't change them.
+    /// Hand-picked clock values from before #99 and stability values from #141.
+    /// Keep these fixed so tuning group T cannot change the worked examples.
     const HAND_PICKED: TimeParams = TimeParams {
         default_moves_to_go: 30,
         increment_percent: 75,
         overrun_percent: 300,
         ceiling_percent: 75,
+    };
+
+    const FIXED_STABILITY: StabilityParams = StabilityParams {
+        change: 120,
+        step: 10,
+        floor: 80,
     };
 
     fn secs(seconds: u64) -> Duration {
@@ -297,15 +336,23 @@ mod tests {
                 (&INCREMENT_PERCENT, OTHER_PARAMS.increment_percent),
                 (&OVERRUN_PERCENT, OTHER_PARAMS.overrun_percent),
                 (&CEILING_PERCENT, OTHER_PARAMS.ceiling_percent),
+                (&STABILITY_CHANGE_PERCENT, 130),
+                (&STABILITY_STEP_PERCENT, 15),
+                (&STABILITY_FLOOR_PERCENT, 70),
             ];
             for (param, value) in params {
                 param.set(i32::try_from(value).expect("test values fit in i32"));
             }
             let tuned = TimeLimit::clock(clock, NO_OVERHEAD);
+            let scaled = [0, 1, 5].map(|count| tuned.soft_after(Some(count)));
+            let fixed = TimeLimit::clock_with(clock, NO_OVERHEAD, HAND_PICKED)
+                .soft_after_with(Some(1), FIXED_STABILITY);
             for (param, _) in params {
                 param.set(param.default);
             }
             assert_eq!((tuned.soft, tuned.hard), (millis(3_800), millis(9_500)));
+            assert_eq!(scaled, [millis(4940), millis(4370), millis(2660)]);
+            assert_eq!(fixed, millis(3245));
         }
     }
 }
