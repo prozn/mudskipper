@@ -117,7 +117,7 @@ machine that will run it:
 
 ```sh
 make EXE=mudskipper-datagen CPU=native FEATURES=datagen
-./mudskipper-datagen datagen <threads> <games-or-0> <out-dir>
+./mudskipper-datagen datagen <threads> <games-or-0> <out-dir> [options]
 ```
 
 Each thread appends its games to `<out-dir>/<thread>.vf`, so a rerun into the same
@@ -125,6 +125,33 @@ directory keeps the earlier data. A game count of `0` runs until a line reading 
 arrives on standard input; `stop` also ends a run with a game count early, once each
 thread finishes its current game. Progress (games, positions and positions per second)
 prints every ten seconds.
+
+For a reproducible plyforge chunk, use one thread and replace the directory argument
+with `--out-file <path>`. This creates or truncates the file. Repeating the command
+with the same build and seed writes identical viriformat 2.0.1 bytes.
+
+```sh
+./mudskipper-datagen datagen 1 100 --out-file chunk.vf --seed 42
+```
+
+If 1,000 consecutive openings are rejected for one game, the run exits with an
+error. With zero random plies the starting position is checked only once per game.
+
+Both output modes accept the following options after the path.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--seed` | clock | Decimal unsigned 64-bit seed |
+| `--opening-plies` | `8-9` | Random plies, fixed count or inclusive range |
+| `--opening-score` | 1000 | Reject openings above this absolute score in cp |
+| `--opening-nodes` | 50000 | Nodes for the opening check |
+| `--soft-nodes` | 10000 | Stop starting new search iterations at this node count |
+| `--hard-nodes` | 80000 | Maximum nodes per move |
+| `--win-score` | 2500 | Minimum advantage in cp for a win |
+| `--win-plies` | 4 | Consecutive plies favouring the same side |
+| `--draw-score` | 4 | Maximum absolute score in cp for a draw |
+| `--draw-plies` | 12 | Consecutive plies within the draw threshold |
+| `--hash-mb` | 8 | Transposition table size in MB per thread |
 
 ## Tune build
 

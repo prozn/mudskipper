@@ -1,36 +1,31 @@
 //! One self-play game: a random opening, then searched moves until the game ends or is
 //! adjudicated.
 
+use std::ops::RangeInclusive;
+
 use super::record::{GameRecord, Outcome};
 use super::rng::Rng;
 use crate::chess::{Board, Game, Move};
 use crate::search::{Limits, Score, StopFlag, TranspositionTable, Worker};
 
-/// The fewest random moves an opening is made of; it has one more half the time.
-const MIN_RANDOM_MOVES: usize = 8;
-
-/// An opening whose searched score is further than this from 0, in centipawns, is too
-/// lopsided to teach much, so it is discarded.
-const MAX_OPENING_SCORE: i32 = 1_000;
-
-/// A game is adjudicated a win once the score has favoured one side by at least this many
-/// centipawns for [`WIN_PLIES`] plies in a row.
-const WIN_SCORE: i32 = 2_500;
-/// See [`WIN_SCORE`].
-const WIN_PLIES: u32 = 4;
-
-/// A game is adjudicated a draw once the score has stayed within this many centipawns of
-/// 0 for [`DRAW_PLIES`] plies in a row.
-const DRAW_SCORE: i32 = 4;
-/// See [`DRAW_SCORE`].
-const DRAW_PLIES: u32 = 12;
-
 /// The score recorded for a position in which one side mates by force.
 const MATE_SCORE: i16 = i16::MAX;
 
-/// Node limits for the searches of a self-play game.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Opening, search and adjudication settings for self-play.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Settings {
+    /// Minimum and maximum number of random opening plies, inclusive.
+    pub opening_plies: RangeInclusive<u16>,
+    /// Reject opening scores outside this many centipawns of zero.
+    pub opening_score: i32,
+    /// Minimum advantage in centipawns for a win.
+    pub win_score: i32,
+    /// Consecutive plies one side must maintain its advantage.
+    pub win_plies: u32,
+    /// Maximum absolute score in centipawns for a draw.
+    pub draw_score: i32,
+    /// Consecutive plies within the draw threshold.
+    pub draw_plies: u32,
     /// The soft node limit of each move's search: no new iteration starts after it.
     pub soft_nodes: u64,
     /// The hard node limit of each move's search.
@@ -40,13 +35,38 @@ pub struct Settings {
 }
 
 impl Default for Settings {
-    /// Soft 10,000 and hard 80,000 nodes a move, and 50,000 for the opening check.
+    /// Play 8–9 random plies and reject openings beyond ±1,000 cp at 50,000 nodes.
+    /// Search each move with a soft limit of 10,000 nodes and a hard limit of 80,000.
+    /// Award a win after 4 plies at least 2,500 cp ahead or a draw after 12 plies
+    /// within ±4 cp.
     fn default() -> Self {
         Self {
+            opening_plies: 8..=9,
+            opening_score: 1_000,
+            win_score: 2_500,
+            win_plies: 4,
+            draw_score: 4,
+            draw_plies: 12,
             soft_nodes: 10_000,
             hard_nodes: 80_000,
             opening_nodes: 50_000,
         }
+    }
+}
+
+impl Settings {
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
+        if self.opening_plies.is_empty() || self.opening_score < 0 {
+            return Err("invalid opening range or score");
+        }
+        if self.opening_nodes == 0 || self.soft_nodes == 0 || self.soft_nodes > self.hard_nodes {
+            return Err("node limits must be positive with soft <= hard");
+        }
+        if self.win_score <= 0 || self.draw_score < 0 || self.win_plies == 0 || self.draw_plies == 0
+        {
+            return Err("invalid adjudication score or ply count");
+        }
+        Ok(())
     }
 }
 
@@ -61,7 +81,7 @@ pub fn play_game(
     settings: &Settings,
     tt: &TranspositionTable,
 ) -> Option<(GameRecord, Outcome)> {
-    let mut game = random_opening(rng)?;
+    let mut game = random_opening(rng, settings)?;
     tt.clear();
     let mut worker = Worker::new(StopFlag::new(), tt.clone());
     let opening = Limits {
@@ -70,7 +90,7 @@ pub fn play_game(
     };
     let (_, score) = search(&mut worker, &game, opening);
     match score {
-        Score::Centipawns(cp) if cp.abs() <= MAX_OPENING_SCORE => {}
+        Score::Centipawns(cp) if cp.abs() <= settings.opening_score => {}
         _ => return None,
     }
 
@@ -92,18 +112,21 @@ pub fn play_game(
             Score::Mate(moves) => Score::Mate(sign * moves),
         };
         record.push(mv, to_record(white_score));
-        if let Some(outcome) = adjudicator.update(white_score) {
+        if let Some(outcome) = adjudicator.update(white_score, settings) {
             return Some((record, outcome));
         }
         game.play(mv);
     }
 }
 
-/// Plays [`MIN_RANDOM_MOVES`] random legal moves, or one more, from the standard
-/// position, or returns `None` if they end the game.
-fn random_opening(rng: &mut Rng) -> Option<Game> {
+/// Picks a length uniformly and plays random legal moves from the standard position.
+fn random_opening(rng: &mut Rng, settings: &Settings) -> Option<Game> {
     let mut game = Game::startpos();
-    let plies = MIN_RANDOM_MOVES + rng.below(2);
+    let range = &settings.opening_plies;
+    if range.is_empty() {
+        return None;
+    }
+    let plies = usize::from(*range.start()) + rng.below(range.len());
     for _ in 0..plies {
         let moves = game.board().legal_moves();
         if moves.is_empty() {
@@ -160,32 +183,32 @@ fn to_record(white_score: Score) -> i16 {
 /// Ends a game early once the searched scores make its result clear.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Adjudicator {
-    /// Plies in a row the score has favoured White by at least [`WIN_SCORE`].
+    /// Plies in a row the score has favoured White decisively.
     white_winning: u32,
-    /// Plies in a row the score has favoured Black by at least [`WIN_SCORE`].
+    /// Plies in a row the score has favoured Black decisively.
     black_winning: u32,
-    /// Plies in a row the score has been within [`DRAW_SCORE`] of 0.
+    /// Plies in a row the score has been drawish.
     drawish: u32,
 }
 
 impl Adjudicator {
     /// Takes the white-relative score of the latest position and returns the result if it
     /// settles the game: a mate score at once, or a run of decisive or drawish scores.
-    fn update(&mut self, white_score: Score) -> Option<Outcome> {
+    fn update(&mut self, white_score: Score, settings: &Settings) -> Option<Outcome> {
         let cp = match white_score {
             Score::Mate(moves) if moves > 0 => return Some(Outcome::WhiteWin),
             Score::Mate(_) => return Some(Outcome::BlackWin),
             Score::Centipawns(cp) => cp,
         };
         let extend = |run: u32, holds: bool| if holds { run + 1 } else { 0 };
-        self.white_winning = extend(self.white_winning, cp >= WIN_SCORE);
-        self.black_winning = extend(self.black_winning, cp <= -WIN_SCORE);
-        self.drawish = extend(self.drawish, cp.abs() <= DRAW_SCORE);
-        if self.white_winning >= WIN_PLIES {
+        self.white_winning = extend(self.white_winning, cp >= settings.win_score);
+        self.black_winning = extend(self.black_winning, cp <= -settings.win_score);
+        self.drawish = extend(self.drawish, cp.abs() <= settings.draw_score);
+        if self.white_winning >= settings.win_plies {
             Some(Outcome::WhiteWin)
-        } else if self.black_winning >= WIN_PLIES {
+        } else if self.black_winning >= settings.win_plies {
             Some(Outcome::BlackWin)
-        } else if self.drawish >= DRAW_PLIES {
+        } else if self.drawish >= settings.draw_plies {
             Some(Outcome::Draw)
         } else {
             None

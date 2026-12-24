@@ -19,8 +19,49 @@ pub use rng::Rng;
 
 use crate::search::{StopFlag, TranspositionTable};
 
-/// Hash size in MB of each thread's transposition table, cleared before every game.
-const HASH_MB: usize = 8;
+/// Where to write the generated games.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Destination<'a> {
+    /// Append to numbered files, one per thread.
+    Directory(&'a Path),
+    /// Replace a single file for a one-thread run.
+    File(&'a Path),
+}
+
+/// Options shared by all threads in a run.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Options {
+    /// Base seed, taken from the clock when omitted.
+    pub seed: Option<u64>,
+    /// Transposition table size per thread in megabytes.
+    pub hash_mb: usize,
+    /// Settings for each self-play game.
+    pub settings: Settings,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            seed: None,
+            hash_mb: 8,
+            settings: Settings::default(),
+        }
+    }
+}
+
+impl Options {
+    fn validate(&self) -> Result<(), &'static str> {
+        self.settings.validate()?;
+        if self.hash_mb == 0 || self.hash_mb > isize::MAX as usize / (1024 * 1024) {
+            return Err("invalid hash size");
+        }
+        Ok(())
+    }
+}
+
+/// A tight opening filter can reject every possible opening. Bound retries by
+/// count so that a replay fails at the same point regardless of worker speed.
+const MAX_OPENING_ATTEMPTS: usize = 1_000;
 
 /// How often progress is printed.
 const REPORT_INTERVAL: Duration = Duration::from_secs(10);
@@ -38,17 +79,15 @@ pub enum GameLimit {
 }
 
 /// Plays self-play games on `threads` threads until `limit` is reached or `stop` is
-/// raised, writing thread `i`'s games to `<out_dir>/<i>.vf`, and prints progress to
-/// `output`.
+/// raised, writing games to `destination` and progress to `output`.
 ///
-/// Each thread plays one game at a time. The output files are appended to, so earlier
-/// data in `out_dir` is kept. A raised `stop` lets each thread finish its current game.
+/// A raised `stop` lets each thread finish its current game.
 /// Progress lines give games, positions and positions per second, every ten seconds and
 /// once at the end.
 ///
 /// # Errors
 ///
-/// Returns any I/O error from creating `out_dir`, writing a game or writing `output`.
+/// Returns an error for invalid options, exhausted opening attempts or output I/O failure.
 ///
 /// # Panics
 ///
@@ -56,23 +95,48 @@ pub enum GameLimit {
 pub fn run(
     threads: usize,
     limit: GameLimit,
-    out_dir: &Path,
+    destination: Destination<'_>,
+    options: &Options,
     stop: &StopFlag,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    fs::create_dir_all(out_dir)?;
-    let files: Vec<File> = (0..threads)
-        .map(|index| {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(out_dir.join(format!("{index}.vf")))
-        })
-        .collect::<io::Result<_>>()?;
+    options
+        .validate()
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+    if threads == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected at least one thread",
+        ));
+    }
+    let files = match destination {
+        Destination::File(path) => {
+            if threads != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--out-file requires one thread",
+                ));
+            }
+            vec![File::create(path)?]
+        }
+        Destination::Directory(out_dir) => {
+            fs::create_dir_all(out_dir)?;
+            (0..threads)
+                .map(|index| {
+                    OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(out_dir.join(format!("{index}.vf")))
+                })
+                .collect::<io::Result<_>>()?
+        }
+    };
     let progress = Progress::default();
-    let seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos() as u64);
+    let seed = options.seed.unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos() as u64)
+    });
     writeln!(output, "datagen threads {threads} seed {seed}")?;
 
     thread::scope(|scope| {
@@ -82,7 +146,10 @@ pub fn run(
             .map(|(index, file)| {
                 let progress = &progress;
                 let rng = Rng::for_thread(seed, index);
-                scope.spawn(move || play_games(file, rng, limit, stop, progress))
+                scope.spawn(move || {
+                    play_games(file, rng, limit, options, stop, progress)
+                        .inspect_err(|_| stop.raise())
+                })
             })
             .collect();
 
@@ -108,17 +175,28 @@ fn play_games(
     mut file: File,
     mut rng: Rng,
     limit: GameLimit,
+    options: &Options,
     stop: &StopFlag,
     progress: &Progress,
 ) -> io::Result<()> {
-    let settings = Settings::default();
-    let tt = TranspositionTable::new(HASH_MB);
+    let tt = TranspositionTable::new(options.hash_mb);
     let mut bytes = Vec::new();
     while !stop.is_raised() && progress.claim_game(limit) {
-        let (game, outcome) = loop {
-            if let Some(played) = play_game(&mut rng, &settings, &tt) {
-                break played;
+        let attempts = if options.settings.opening_plies == (0..=0) {
+            1
+        } else {
+            MAX_OPENING_ATTEMPTS
+        };
+        let played = (0..attempts)
+            .take_while(|_| !stop.is_raised())
+            .find_map(|_| play_game(&mut rng, &options.settings, &tt));
+        let Some((game, outcome)) = played else {
+            if stop.is_raised() {
+                return Ok(());
             }
+            return Err(io::Error::other(format!(
+                "no acceptable opening in {attempts} attempts"
+            )));
         };
         // One write per game, so that an interrupted run leaves whole games behind.
         bytes.clear();
