@@ -3,11 +3,16 @@
 
 #![cfg(feature = "datagen")]
 
-use std::io::BufReader;
+use std::fs;
+use std::io::{BufReader, ErrorKind};
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+use std::process::{self, Command, Stdio};
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use mudskipper::chess::{Board, CastlingNotation};
-use mudskipper::search::TranspositionTable;
+use mudskipper::search::{StopFlag, TranspositionTable};
 use mudskipper::tools::datagen::{self, GameRecord, Outcome, Rng, Settings};
 use viriformat::dataformat::{Game, WDL};
 
@@ -180,13 +185,36 @@ fn only_rooks_that_may_castle_are_unmoved() {
     assert_eq!(castling, Some("Qk"), "decoded as {fen}");
 }
 
+struct TempChunk {
+    path: PathBuf,
+}
+
+impl TempChunk {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("mudskipper-{}-{name}", process::id()));
+        fs::create_dir(&dir).unwrap();
+        Self {
+            path: dir.join("chunk.vf"),
+        }
+    }
+}
+
+impl Drop for TempChunk {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        if let Some(dir) = self.path.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+
 #[test]
 fn seeded_chunks_replay_byte_for_byte() {
-    let path = std::env::temp_dir().join(format!("mudskipper-{}.vf", std::process::id()));
+    let chunk = TempChunk::new("replay");
     let generate = |seed: u64| {
-        let result = std::process::Command::new(env!("CARGO_BIN_EXE_mudskipper"))
+        let result = Command::new(env!("CARGO_BIN_EXE_mudskipper"))
             .args(["datagen", "1", "2", "--out-file"])
-            .arg(&path)
+            .arg(&chunk.path)
             .args([
                 "--seed",
                 &seed.to_string(),
@@ -210,12 +238,11 @@ fn seeded_chunks_replay_byte_for_byte() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        std::fs::read(&path).unwrap()
+        fs::read(&chunk.path).unwrap()
     };
     let bytes = generate(u64::MAX);
     assert_eq!(generate(u64::MAX), bytes);
     assert_ne!(generate(0), bytes);
-    std::fs::remove_file(path).unwrap();
 
     viriformat::chess::CHESS960.store(true, Ordering::Relaxed);
     let mut reader = bytes.as_slice();
@@ -229,8 +256,8 @@ fn seeded_chunks_replay_byte_for_byte() {
 
 #[test]
 fn invalid_chunk_arguments_leave_the_output_intact() {
-    let path = std::env::temp_dir().join(format!("mudskipper-invalid-{}.vf", std::process::id()));
-    std::fs::write(&path, b"existing game").unwrap();
+    let chunk = TempChunk::new("invalid");
+    fs::write(&chunk.path, b"existing game").unwrap();
     for (threads, flags) in [
         ("2", &[][..]),
         ("1", &["--seed", "18446744073709551616"]),
@@ -240,9 +267,9 @@ fn invalid_chunk_arguments_leave_the_output_intact() {
         ("1", &["--unknown", "1"]),
         ("1", &["--seed"]),
     ] {
-        let result = std::process::Command::new(env!("CARGO_BIN_EXE_mudskipper"))
+        let result = Command::new(env!("CARGO_BIN_EXE_mudskipper"))
             .args(["datagen", threads, "1", "--out-file"])
-            .arg(&path)
+            .arg(&chunk.path)
             .args(flags)
             .output()
             .unwrap();
@@ -250,26 +277,69 @@ fn invalid_chunk_arguments_leave_the_output_intact() {
             !result.status.success(),
             "threads {threads}, flags {flags:?}"
         );
-        assert_eq!(std::fs::read(&path).unwrap(), b"existing game");
+        assert_eq!(fs::read(&chunk.path).unwrap(), b"existing game");
     }
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn invalid_settings_fail_before_opening_the_chunk() {
-    let path = std::env::temp_dir().join(format!("mudskipper-range-{}.vf", std::process::id()));
+    let chunk = TempChunk::new("range");
     let mut options = datagen::Options::default();
-    options.settings.opening_plies = std::ops::RangeInclusive::new(9, 8);
-    let stop = mudskipper::search::StopFlag::new();
+    options.settings.opening_plies = RangeInclusive::new(9, 8);
+    let stop = StopFlag::new();
     stop.raise();
     let result = datagen::run(
         1,
         datagen::GameLimit::Games(1),
-        datagen::Destination::File(&path),
+        datagen::Destination::File(&chunk.path),
         &options,
         &stop,
         &mut std::io::sink(),
     );
-    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
-    assert!(!path.exists());
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidInput);
+    assert!(!chunk.path.exists());
+}
+
+#[test]
+fn exhausted_openings_fail_without_writing_a_game() {
+    let chunk = TempChunk::new("rejected");
+    // At 30 nodes the pinned network scores every first move outside 0 cp.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mudskipper"))
+        .args(["datagen", "1", "1", "--out-file"])
+        .arg(&chunk.path)
+        .args([
+            "--seed",
+            "123",
+            "--opening-plies",
+            "1",
+            "--opening-score",
+            "0",
+            "--opening-nodes",
+            "30",
+            "--hash-mb",
+            "1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("datagen did not stop retrying rejected openings");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "unexpected success: {error}");
+    assert!(
+        error.contains("no acceptable opening in 1000 attempts"),
+        "{error}"
+    );
+    assert_eq!(fs::metadata(&chunk.path).unwrap().len(), 0);
 }

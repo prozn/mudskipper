@@ -78,7 +78,9 @@ fn run_bench(depth: u32) -> io::Result<()> {
 
 #[cfg(feature = "datagen")]
 fn datagen_options(mut flags: &[&str]) -> Result<datagen::Options, String> {
-    fn parse<T: std::str::FromStr>(name: &str, value: &str) -> Result<T, String> {
+    use std::str::FromStr;
+
+    fn parse<T: FromStr>(name: &str, value: &str) -> Result<T, String> {
         value
             .parse()
             .map_err(|_| format!("invalid value for {name}: {value:?}"))

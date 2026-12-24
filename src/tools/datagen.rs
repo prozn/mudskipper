@@ -20,7 +20,7 @@ pub use rng::Rng;
 use crate::search::{StopFlag, TranspositionTable};
 
 /// Where to write the generated games.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Destination<'a> {
     /// Append to numbered files, one per thread.
     Directory(&'a Path),
@@ -29,7 +29,7 @@ pub enum Destination<'a> {
 }
 
 /// Options shared by all threads in a run.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Options {
     /// Base seed, taken from the clock when omitted.
     pub seed: Option<u64>,
@@ -51,23 +51,7 @@ impl Default for Options {
 
 impl Options {
     fn validate(&self) -> Result<(), &'static str> {
-        let settings = &self.settings;
-        if settings.opening_plies.is_empty() || settings.opening_score < 0 {
-            return Err("invalid opening range or score");
-        }
-        if settings.opening_nodes == 0
-            || settings.soft_nodes == 0
-            || settings.soft_nodes > settings.hard_nodes
-        {
-            return Err("node limits must be positive with soft <= hard");
-        }
-        if settings.win_score <= 0
-            || settings.draw_score < 0
-            || settings.win_plies == 0
-            || settings.draw_plies == 0
-        {
-            return Err("invalid adjudication score or ply count");
-        }
+        self.settings.validate()?;
         if self.hash_mb == 0 || self.hash_mb > isize::MAX as usize / (1024 * 1024) {
             return Err("invalid hash size");
         }

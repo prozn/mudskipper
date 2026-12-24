@@ -1,6 +1,8 @@
 //! One self-play game: a random opening, then searched moves until the game ends or is
 //! adjudicated.
 
+use std::ops::RangeInclusive;
+
 use super::record::{GameRecord, Outcome};
 use super::rng::Rng;
 use crate::chess::{Board, Game, Move};
@@ -10,10 +12,10 @@ use crate::search::{Limits, Score, StopFlag, TranspositionTable, Worker};
 const MATE_SCORE: i16 = i16::MAX;
 
 /// Opening, search and adjudication settings for self-play.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Settings {
     /// Minimum and maximum number of random opening plies, inclusive.
-    pub opening_plies: std::ops::RangeInclusive<u16>,
+    pub opening_plies: RangeInclusive<u16>,
     /// Reject opening scores outside this many centipawns of zero.
     pub opening_score: i32,
     /// Minimum advantage in centipawns for a win.
@@ -33,7 +35,10 @@ pub struct Settings {
 }
 
 impl Default for Settings {
-    /// Soft 10,000 and hard 80,000 nodes a move, and 50,000 for the opening check.
+    /// Play 8–9 random plies and reject openings beyond ±1,000 cp at 50,000 nodes.
+    /// Search each move with a soft limit of 10,000 nodes and a hard limit of 80,000.
+    /// Award a win after 4 plies at least 2,500 cp ahead or a draw after 12 plies
+    /// within ±4 cp.
     fn default() -> Self {
         Self {
             opening_plies: 8..=9,
@@ -46,6 +51,22 @@ impl Default for Settings {
             hard_nodes: 80_000,
             opening_nodes: 50_000,
         }
+    }
+}
+
+impl Settings {
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
+        if self.opening_plies.is_empty() || self.opening_score < 0 {
+            return Err("invalid opening range or score");
+        }
+        if self.opening_nodes == 0 || self.soft_nodes == 0 || self.soft_nodes > self.hard_nodes {
+            return Err("node limits must be positive with soft <= hard");
+        }
+        if self.win_score <= 0 || self.draw_score < 0 || self.win_plies == 0 || self.draw_plies == 0
+        {
+            return Err("invalid adjudication score or ply count");
+        }
+        Ok(())
     }
 }
 
