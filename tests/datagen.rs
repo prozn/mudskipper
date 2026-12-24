@@ -136,6 +136,7 @@ fn a_generated_game_decodes_to_what_was_played() {
         soft_nodes: 200,
         hard_nodes: 1_600,
         opening_nodes: 1_000,
+        ..Settings::default()
     };
     let tt = TranspositionTable::new(1);
     let mut rng = Rng::new(0x5eed);
@@ -177,4 +178,98 @@ fn only_rooks_that_may_castle_are_unmoved() {
     let fen = decoded.initial_position().to_string();
     let castling = fen.split(' ').nth(2);
     assert_eq!(castling, Some("Qk"), "decoded as {fen}");
+}
+
+#[test]
+fn seeded_chunks_replay_byte_for_byte() {
+    let path = std::env::temp_dir().join(format!("mudskipper-{}.vf", std::process::id()));
+    let generate = |seed: u64| {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_mudskipper"))
+            .args(["datagen", "1", "2", "--out-file"])
+            .arg(&path)
+            .args([
+                "--seed",
+                &seed.to_string(),
+                "--opening-nodes",
+                "100",
+                "--soft-nodes",
+                "50",
+                "--hard-nodes",
+                "100",
+                "--hash-mb",
+                "1",
+                "--draw-score",
+                "5000",
+                "--draw-plies",
+                "3",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        std::fs::read(&path).unwrap()
+    };
+    let bytes = generate(u64::MAX);
+    assert_eq!(generate(u64::MAX), bytes);
+    assert_ne!(generate(0), bytes);
+    std::fs::remove_file(path).unwrap();
+
+    viriformat::chess::CHESS960.store(true, Ordering::Relaxed);
+    let mut reader = bytes.as_slice();
+    for _ in 0..2 {
+        let game = Game::deserialise_from(&mut reader, Vec::new()).unwrap();
+        assert_eq!(game.moves.len(), 3);
+        assert_eq!(game.outcome(), WDL::Draw);
+    }
+    assert_eq!(reader, []);
+}
+
+#[test]
+fn invalid_chunk_arguments_leave_the_output_intact() {
+    let path = std::env::temp_dir().join(format!("mudskipper-invalid-{}.vf", std::process::id()));
+    std::fs::write(&path, b"existing game").unwrap();
+    for (threads, flags) in [
+        ("2", &[][..]),
+        ("1", &["--seed", "18446744073709551616"]),
+        ("1", &["--opening-plies", "9-8"]),
+        ("1", &["--hard-nodes", "0"]),
+        ("1", &["--win-plies", "0"]),
+        ("1", &["--unknown", "1"]),
+        ("1", &["--seed"]),
+    ] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_mudskipper"))
+            .args(["datagen", threads, "1", "--out-file"])
+            .arg(&path)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            !result.status.success(),
+            "threads {threads}, flags {flags:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing game");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn invalid_settings_fail_before_opening_the_chunk() {
+    let path = std::env::temp_dir().join(format!("mudskipper-range-{}.vf", std::process::id()));
+    let mut options = datagen::Options::default();
+    options.settings.opening_plies = std::ops::RangeInclusive::new(9, 8);
+    let stop = mudskipper::search::StopFlag::new();
+    stop.raise();
+    let result = datagen::run(
+        1,
+        datagen::GameLimit::Games(1),
+        datagen::Destination::File(&path),
+        &options,
+        &stop,
+        &mut std::io::sink(),
+    );
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    assert!(!path.exists());
 }
