@@ -1088,14 +1088,14 @@ mod tests {
         worker.search(
             &game,
             Limits {
-                depth: Some(14),
+                depth: Some(16),
                 ..Limits::default()
             },
             |r| {
                 reports.push((r.depth, r.pv[0], r.stability, r.score));
             },
         );
-        assert_eq!(reports.len(), 14);
+        assert_eq!(reports.len(), 16);
         assert_eq!(reports[0].2, 0);
         assert!(
             reports.array_windows().any(|[previous, current]| {
