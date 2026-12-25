@@ -622,7 +622,13 @@ fn deep_searches_report_exact_mate_scores() {
     let mut engine = Engine::start();
     for (fen, mating_move, score) in cases {
         engine.send(&format!("position fen {fen}"));
-        let reply = search(&mut engine, "depth 16");
+        // The debug build can take over five seconds to finish the rook ending on a
+        // shared runner. This test checks the score at a fixed depth, not response time.
+        engine.send("go depth 16");
+        let reply =
+            engine.read_line_matching_within("a bestmove line", Duration::from_secs(20), |line| {
+                line.starts_with("bestmove ")
+            });
         if let Some(mating_move) = mating_move {
             assert_eq!(best_move(&reply), mating_move, "best move in {fen}");
         }

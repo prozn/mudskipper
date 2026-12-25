@@ -76,8 +76,18 @@ impl Engine {
     /// Reads lines until one satisfies `pred`, returning it and the lines before it.
     ///
     /// Panics with the transcript if no such line arrives in time.
-    pub fn read_line_matching(&mut self, what: &str, mut pred: impl FnMut(&str) -> bool) -> Reply {
-        let deadline = Instant::now() + REPLY_TIMEOUT;
+    pub fn read_line_matching(&mut self, what: &str, pred: impl FnMut(&str) -> bool) -> Reply {
+        self.read_line_matching_within(what, REPLY_TIMEOUT, pred)
+    }
+
+    /// Like [`Self::read_line_matching`], with a deadline for a longer operation.
+    pub fn read_line_matching_within(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        mut pred: impl FnMut(&str) -> bool,
+    ) -> Reply {
+        let deadline = Instant::now() + timeout;
         let mut before = Vec::new();
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
