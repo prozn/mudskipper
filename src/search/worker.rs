@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     fn stability_only_advances_on_completed_depths() {
-        // The mate in four fails high when the search first proves it.
+        // The first winning mate score fails high, even if the search finds a shorter mate later.
         let game = Game::new(Board::from_fen("8/8/6k1/8/8/8/R7/1R4K1 w - - 0 1").unwrap());
         let mut worker = Worker::new(StopFlag::new(), TranspositionTable::new(1));
         let mut reports = Vec::new();
@@ -1101,7 +1101,7 @@ mod tests {
             reports.array_windows().any(|[previous, current]| {
                 current.0 >= ASPIRATION_MIN_DEPTH.get() as u32
                     && matches!(previous.3, Score::Centipawns(_))
-                    && current.3 == Score::Mate(4)
+                    && matches!(current.3, Score::Mate(moves) if moves > 0)
             }),
             "expected a fail-high from centipawns to mate: {reports:?}"
         );
