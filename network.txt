@@ -1,1 +1,1 @@
-gen3-256-mixed
+gen3-512-mixed
