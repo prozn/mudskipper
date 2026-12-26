@@ -303,7 +303,7 @@ fn invalid_settings_fail_before_opening_the_chunk() {
 #[test]
 fn exhausted_openings_fail_without_writing_a_game() {
     let chunk = TempChunk::new("rejected");
-    // At 30 nodes the pinned network scores every first move outside 0 cp.
+    // At 100 nodes the pinned network scores every first move outside 0 cp.
     let mut child = Command::new(env!("CARGO_BIN_EXE_mudskipper"))
         .args(["datagen", "1", "1", "--out-file"])
         .arg(&chunk.path)
@@ -315,7 +315,7 @@ fn exhausted_openings_fail_without_writing_a_game() {
             "--opening-score",
             "0",
             "--opening-nodes",
-            "30",
+            "100",
             "--hash-mb",
             "1",
         ])

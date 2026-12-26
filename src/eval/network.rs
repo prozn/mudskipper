@@ -22,7 +22,7 @@ pub const QA: i16 = 255;
 pub const QB: i32 = 64;
 
 /// Centipawns per unit of the network's float output; the trainer's `eval_scale`.
-pub const SCALE: i32 = 128;
+pub const SCALE: i32 = 137;
 
 const _: () = assert!(HIDDEN.is_multiple_of(32), "HIDDEN must be a multiple of 32");
 
