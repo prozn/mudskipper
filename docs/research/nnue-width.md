@@ -1,4 +1,8 @@
-# NNUE arithmetic and the 256 baseline
+# NNUE width: arithmetic, the 256 baseline and the 512 decision
+
+**Decision:** the default width is 512, from [#157](https://github.com/prozn/mudskipper/issues/157).
+See [Width 512 against 256](#width-512-against-256). The sections before it describe the
+256 baseline as measured for #155.
 
 [Issue #155](https://github.com/prozn/mudskipper/issues/155) prepares for wider
 networks. The control uses `gen3-256-mixed`, scale 137 and unchanged search settings.
@@ -160,3 +164,30 @@ tests also run the scalar implementation against the same `i128` reference.
 RUSTFLAGS="" cargo test --locked --lib eval::
 RUSTFLAGS="-C target-cpu=native" cargo test --locked --lib eval::
 ```
+
+## Width 512 against 256
+
+[PR #159](https://github.com/prozn/mudskipper/pull/159) compared `gen3-512-mixed` with
+`gen3-256-mixed` (`0c51412`). Both trained on the same 459,071,791 positions with the same
+settings and update count. Scale 137, inputs and search settings were unchanged.
+
+Speed used native builds on the machine described above, with the same benchmarks:
+
+| Measure | 256 | 512 | Change |
+| --- | ---: | ---: | ---: |
+| Bench signature | 4,117,612 | 3,697,163 | |
+| Median native NPS, 9 runs | 4,561,844 | 3,943,813 | −13.5% |
+| Median million evaluations/s, 5 runs | 70.97 | 37.71 | −46.9% |
+| Network bytes | 394,816 | 789,568 | ×2 |
+| Accumulator bytes per worker | 132,096 | 264,192 | ×2 |
+
+Both SPRTs passed at equal clock time with one thread, 16 MB hash and [0, 10] nElo bounds:
+
+| Plyforge | Time control | Elo (95% CI) | nElo (95%) | LLR | Games | W / L / D | Penta (0–2) |
+| --- | --- | --- | --- | ---: | ---: | --- | --- |
+| [STC #33](https://plyforge.quickmind.co.uk/tests/33) | 8+0.08 | +48.95 [29.59, 68.59] | 83.77 ± 32.1 | 2.99 | 490 | 158 / 88 / 244 | 3, 38, 104, 86, 14 |
+| [LTC #34](https://plyforge.quickmind.co.uk/tests/34) | 40+0.4 | +43.86 [26.09, 61.84] | 79.52 ± 31.8 | 2.95 | 530 | 168 / 100 / 262 | 5, 34, 123, 94, 9 |
+
+The wider network gains strength despite its lower NPS, so 512 replaces 256. No matched 384
+trial is needed: #157 reserved it for a 512 network that lost too much speed. The paired
+fixed-node comparison was not run, so the gain in evaluation quality alone is unmeasured.

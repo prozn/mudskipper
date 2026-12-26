@@ -12,7 +12,7 @@ replying with `info` lines and a `bestmove`. `go` accepts `depth`, `nodes`, `mov
 Commands are read on their own thread, so `stop` and `isready` are answered during a
 search; other commands sent during a search wait until it ends. The search is an
 alpha-beta search with quiescence search and a **Transposition table**, over an NNUE
-evaluation: a `(768 → 256)x2 → 1` **Network** embedded in the binary.
+evaluation: a `(768 → 512)x2 → 1` **Network** embedded in the binary.
 
 It offers these UCI options:
 

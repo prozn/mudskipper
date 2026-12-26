@@ -1118,7 +1118,7 @@ mod tests {
         worker.search(
             &game,
             Limits {
-                nodes: Some(50),
+                nodes: Some(100),
                 ..Limits::default()
             },
             |r| {
