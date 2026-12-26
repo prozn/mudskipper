@@ -65,6 +65,10 @@ impl Mode {
 /// # Errors
 ///
 /// Returns any I/O error from reading `input`, writing `output` or starting a thread.
+///
+/// # Panics
+///
+/// If the embedded network exceeds the [weight bounds](crate::eval).
 pub fn run(input: impl BufRead + Send + 'static, mut output: impl Write) -> io::Result<()> {
     let (events, received) = mpsc::channel();
     spawn_input_thread(input, events.clone())?;

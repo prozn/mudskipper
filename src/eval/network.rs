@@ -7,12 +7,17 @@
 
 use std::sync::LazyLock;
 
+use crate::chess::Square;
+
 /// Neurons in the hidden layer, per perspective. A multiple of 32, so that every row of
 /// `HIDDEN` `i16`s fills whole 64-byte cache lines.
 pub const HIDDEN: usize = 256;
 
 /// Input features per perspective: 2 colours × 6 piece types × 64 squares.
 pub const INPUTS: usize = 768;
+
+/// Each occupied square activates one feature per perspective, even in composed positions.
+const MAX_ACTIVE_FEATURES: i32 = Square::ALL.len() as i32;
 
 /// The quantisation of the feature weights and biases, and the top of the activation's
 /// clamp.
@@ -94,12 +99,12 @@ impl Network {
         let output_bias = values
             .next()
             .expect("the file size leaves room for the output bias");
-        // Check once, outside the search. Even a composed position can have at
-        // most 64 active features. Moves remove pieces before adding replacements.
+        // Moves remove pieces before adding replacements, so the same bound
+        // covers every intermediate sum.
         let max_weight = max_abs(&feature_weights);
         let max_bias = max_abs(std::slice::from_ref(&feature_bias));
         assert!(
-            64 * max_weight + max_bias <= i32::from(i16::MAX),
+            MAX_ACTIVE_FEATURES * max_weight + max_bias <= i32::from(i16::MAX),
             "feature weights up to {max_weight} and biases up to {max_bias} may overflow an accumulator"
         );
         let max_output = max_abs(output_weights.as_slice());

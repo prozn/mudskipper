@@ -5,13 +5,21 @@ networks. The control uses `gen3-256-mixed`, scale 137 and unchanged search sett
 
 ## Bounds
 
-The network loader checks that 64 times the largest absolute feature weight plus the
-largest absolute feature bias fits in a signed 16-bit accumulator. This conservative
-bound covers composed positions with a piece on every square. Each perspective has
-one active feature per piece. Incremental updates remove pieces before inserting
-replacements, so the bound also covers intermediate sums. The control's maxima are
-505 and 192, giving 32,512. The loader also checks the training limit of ±127 for
-output weights. The output bias can be any `i16`.
+Each occupied square activates one feature per perspective. A game starts with 32
+pieces, but the FEN parser accepts composed positions with all 64 squares occupied.
+Incremental updates remove pieces before inserting replacements, so the same bound
+covers intermediate sums.
+
+On first use the loader requires `64 × max |feature weight| + max |feature bias| ≤ 32,767`
+to keep every accumulator in `i16`. At a maximum weight magnitude of 505, the largest
+supported bias magnitude is **447** (`32,767 − 64 × 505`). Smaller weights leave
+more room for bias. The control's maximum bias magnitude is 192, giving 32,512.
+
+This check assumes all contributions can reach their maximum with the same sign
+in one neuron. A network can therefore satisfy the trainer's clipping limits and
+still fail the loader check, even when the maxima occur in different neurons.
+The loader also checks the training limit of ±127 for output weights. The output
+bias can be any `i16`.
 
 With QA = 255 and QB = 64, clamping makes each activation `v` lie in [0, 255].
 The product `v × weight` fits in `i16` (magnitude ≤ 32,385). Multiplying by `v` again

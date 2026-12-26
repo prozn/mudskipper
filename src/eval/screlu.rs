@@ -10,9 +10,17 @@ use super::network::{MAX_OUTPUT_WEIGHT, QA, QB, Row, SCALE};
 /// At the training limit, 256 × 255² × 127 = 2,114,092,800.
 const I32_TERMS: usize = 256;
 const _: () = {
+    // Both paths multiply by the weight first. At the training limit that
+    // product fits in i16 (255 × 127 = 32,385), whereas 255² does not.
     let product = QA as i32 * MAX_OUTPUT_WEIGHT as i32;
-    assert!(product <= i16::MAX as i32);
-    assert!(I32_TERMS as i64 * QA as i64 * product as i64 <= i32::MAX as i64);
+    assert!(
+        product <= i16::MAX as i32,
+        "QA times MAX_OUTPUT_WEIGHT must fit in i16"
+    );
+    assert!(
+        I32_TERMS as i64 * QA as i64 * product as i64 <= i32::MAX as i64,
+        "I32_TERMS saturated SCReLU terms must fit in i32"
+    );
 };
 
 /// Evaluates both perspectives in centipawns, truncating towards zero at each division.
@@ -23,7 +31,16 @@ pub(super) fn evaluate<const N: usize>(
     bias: i16,
 ) -> i32 {
     // Folding the combined eight AVX2 lanes to four leaves N / 2 terms per lane.
-    const { assert!(N <= 2 * I32_TERMS && N.is_multiple_of(32)) };
+    const {
+        assert!(
+            N.is_multiple_of(32),
+            "SCReLU width must be a multiple of 32"
+        );
+        assert!(
+            N <= 2 * I32_TERMS,
+            "SCReLU width exceeds the safe AVX2 reduction limit"
+        );
+    }
     let sum = sum([us, them], weights);
     let output = sum / i64::from(QA) + i64::from(bias);
     // At width 512 the biased magnitude is at most 33,195,008 before scaling.
@@ -59,7 +76,6 @@ mod scalar {
                     .zip(weights)
                     .map(|(&value, &weight)| {
                         let value = value.clamp(0, QA);
-                        // Multiplying by the weight first fits in i16 (255 × 127 = 32,385).
                         i32::from(value * weight) * i32::from(value)
                     })
                     .sum();
@@ -115,7 +131,6 @@ mod avx2 {
         let (weights, _) = weights.0.as_chunks::<LANES>();
         for (value, weight) in values.iter().zip(weights) {
             let value = _mm256_min_epi16(_mm256_max_epi16(load(value), zero), qa);
-            // The first product fits in i16 (255 × 127 = 32,385).
             let product = _mm256_mullo_epi16(value, load(weight));
             sums = _mm256_add_epi32(sums, _mm256_madd_epi16(value, product));
         }

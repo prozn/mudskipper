@@ -7,6 +7,8 @@
 //! On first use, the engine checks the embedded network's weight bounds. Output
 //! weights must be in −127..=127. For the feature layer, 64 times the largest
 //! absolute weight plus the largest absolute bias must be at most 32,767.
+//! For example, a largest absolute feature weight of 505 leaves room for a
+//! feature bias of at most 447 in magnitude.
 
 mod accumulator;
 mod network;
