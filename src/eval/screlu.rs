@@ -1,31 +1,69 @@
-//! The output layer's dot product, with the squared clamped activation (`SCReLU`).
+//! The output layer, with the squared clamped activation (`SCReLU`).
 //!
 //! An x86-64 build that targets AVX2 (`CPU=native` on a CPU that has it, for example)
 //! computes it with AVX2 intrinsics; every other build uses the scalar code. Both give the
 //! same sum.
 
+use super::network::{MAX_OUTPUT_WEIGHT, QA, QB, Row, SCALE};
+
+/// Number of terms per partial sum, rounded down to a power of two.
+/// At the training limit, 256 × 255² × 127 = 2,114,092,800.
+const I32_TERMS: usize = 256;
+const _: () = {
+    let product = QA as i32 * MAX_OUTPUT_WEIGHT as i32;
+    assert!(product <= i16::MAX as i32);
+    assert!(I32_TERMS as i64 * QA as i64 * product as i64 <= i32::MAX as i64);
+};
+
+/// Evaluates both perspectives in centipawns, truncating towards zero at each division.
+pub(super) fn evaluate<const N: usize>(
+    us: &Row<N>,
+    them: &Row<N>,
+    weights: &[Row<N>; 2],
+    bias: i16,
+) -> i32 {
+    // Folding the combined eight AVX2 lanes to four leaves N / 2 terms per lane.
+    const { assert!(N <= 2 * I32_TERMS && N.is_multiple_of(32)) };
+    let sum = sum([us, them], weights);
+    let output = sum / i64::from(QA) + i64::from(bias);
+    // At width 512 the biased magnitude is at most 33,195,008 before scaling.
+    (output * i64::from(SCALE) / (i64::from(QA) * i64::from(QB))) as i32
+}
+
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-pub(super) use avx2::dot;
+use avx2::sum;
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-pub(super) use scalar::dot;
+use scalar::sum;
 
 // An AVX2 build uses the scalar code only to test the intrinsics against.
 #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
 mod scalar {
     use crate::eval::network::{QA, Row};
 
+    pub(super) fn sum<const N: usize>(values: [&Row<N>; 2], weights: &[Row<N>; 2]) -> i64 {
+        dot(values[0], &weights[0]) + dot(values[1], &weights[1])
+    }
+
     /// The dot product of `weights` with the squared clamped activation of `values`,
     /// scaled by `QA² · QB`.
-    pub(in crate::eval) fn dot(values: &Row, weights: &Row) -> i32 {
+    fn dot<const N: usize>(values: &Row<N>, weights: &Row<N>) -> i64 {
+        // Keep the inner reduction in i32 so it can vectorise, then widen
+        // before adding chunks.
         values
             .0
-            .iter()
-            .zip(&weights.0)
-            .map(|(&value, &weight)| {
-                let value = value.clamp(0, QA);
-                // value · weight fits in an i16 because training clips the output weights
-                // to ±1.98, so |weight| ≤ 127 and |value · weight| ≤ 32,385.
-                i32::from(value * weight) * i32::from(value)
+            .chunks(super::I32_TERMS)
+            .zip(weights.0.chunks(super::I32_TERMS))
+            .map(|(values, weights)| {
+                let sum: i32 = values
+                    .iter()
+                    .zip(weights)
+                    .map(|(&value, &weight)| {
+                        let value = value.clamp(0, QA);
+                        // Multiplying by the weight first fits in i16 (255 × 127 = 32,385).
+                        i32::from(value * weight) * i32::from(value)
+                    })
+                    .sum();
+                i64::from(sum)
             })
             .sum()
     }
@@ -42,10 +80,10 @@ mod avx2 {
     #![deny(unsafe_op_in_unsafe_fn)]
 
     use std::arch::x86_64::{
-        __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_shuffle_epi32, _mm256_add_epi32,
-        _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
-        _mm256_max_epi16, _mm256_min_epi16, _mm256_mullo_epi16, _mm256_set1_epi16,
-        _mm256_setzero_si256,
+        __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_extract_epi32, _mm_shuffle_epi32,
+        _mm256_add_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256,
+        _mm256_madd_epi16, _mm256_max_epi16, _mm256_min_epi16, _mm256_mullo_epi16,
+        _mm256_set1_epi16, _mm256_setzero_si256,
     };
 
     use crate::eval::network::{QA, Row};
@@ -56,31 +94,32 @@ mod avx2 {
     /// The `_mm_shuffle_epi32` mask that swaps a vector's upper and lower pairs of `i32`s.
     const SWAP_PAIRS: i32 = 0b01_00_11_10;
 
-    /// The `_mm_shuffle_epi32` mask that moves the second `i32` into the first's place.
-    const SECOND_TO_FIRST: i32 = 0b00_00_00_01;
-
-    /// The same sum as the scalar code's `dot`.
-    pub(in crate::eval) fn dot(values: &Row, weights: &Row) -> i32 {
+    /// Combine perspectives before reducing the eight lanes, each holding at most
+    /// 128 terms at width 512.
+    pub(super) fn sum<const N: usize>(values: [&Row<N>; 2], weights: &[Row<N>; 2]) -> i64 {
         // SAFETY: this module is compiled only when the whole build targets AVX2.
-        unsafe { dot_avx2(values, weights) }
+        unsafe {
+            let us = dot(values[0], &weights[0]);
+            let them = dot(values[1], &weights[1]);
+            horizontal_sum::<N>(_mm256_add_epi32(us, them))
+        }
     }
 
     #[target_feature(enable = "avx2")]
-    fn dot_avx2(values: &Row, weights: &Row) -> i32 {
+    fn dot<const N: usize>(values: &Row<N>, weights: &Row<N>) -> __m256i {
         let zero = _mm256_setzero_si256();
         let qa = _mm256_set1_epi16(QA);
         let mut sums = zero;
-        // HIDDEN is a multiple of 32, so neither row has a remainder.
+        // N is a multiple of 32, so neither row has a remainder.
         let (values, _) = values.0.as_chunks::<LANES>();
         let (weights, _) = weights.0.as_chunks::<LANES>();
         for (value, weight) in values.iter().zip(weights) {
             let value = _mm256_min_epi16(_mm256_max_epi16(load(value), zero), qa);
-            // Multiplying by the weight before squaring keeps the product in an i16, for
-            // the reason the scalar code gives.
+            // The first product fits in i16 (255 × 127 = 32,385).
             let product = _mm256_mullo_epi16(value, load(weight));
             sums = _mm256_add_epi32(sums, _mm256_madd_epi16(value, product));
         }
-        horizontal_sum(sums)
+        sums
     }
 
     #[target_feature(enable = "avx2")]
@@ -91,26 +130,107 @@ mod avx2 {
 
     /// The sum of the eight `i32`s in `sums`.
     #[target_feature(enable = "avx2")]
-    fn horizontal_sum(sums: __m256i) -> i32 {
+    fn horizontal_sum<const N: usize>(sums: __m256i) -> i64 {
         let four = _mm_add_epi32(
             _mm256_castsi256_si128(sums),
             _mm256_extracti128_si256::<1>(sums),
         );
-        let two = _mm_add_epi32(four, _mm_shuffle_epi32::<SWAP_PAIRS>(four));
-        let one = _mm_add_epi32(two, _mm_shuffle_epi32::<SECOND_TO_FIRST>(two));
-        _mm_cvtsi128_si32(one)
+        // Each lane now holds at most 256 terms. Only the narrower networks
+        // can take one more step before widening.
+        if N <= super::I32_TERMS {
+            let two = _mm_add_epi32(four, _mm_shuffle_epi32::<SWAP_PAIRS>(four));
+            i64::from(_mm_cvtsi128_si32(two)) + i64::from(_mm_extract_epi32::<1>(two))
+        } else {
+            i64::from(_mm_cvtsi128_si32(four))
+                + i64::from(_mm_extract_epi32::<1>(four))
+                + i64::from(_mm_extract_epi32::<2>(four))
+                + i64::from(_mm_extract_epi32::<3>(four))
+        }
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
-    use super::{avx2, scalar};
-    use crate::eval::network::{HIDDEN, QA, Row};
+    use super::{evaluate, scalar};
+    use crate::eval::network::{HIDDEN, MAX_OUTPUT_WEIGHT, QA, QB, Row, SCALE};
 
-    /// The largest output weight training allows: 1.98 · `QB`, rounded.
-    const MAX_WEIGHT: i16 = 127;
+    fn reference<const N: usize>(values: &Row<N>, weights: &Row<N>) -> i128 {
+        values
+            .0
+            .iter()
+            .zip(&weights.0)
+            .map(|(&v, &w)| i128::from(v).clamp(0, i128::from(QA)).pow(2) * i128::from(w))
+            .sum()
+    }
+
+    fn check_output<const N: usize>(us: &Row<N>, them: &Row<N>, weights: &[Row<N>; 2], bias: i16) {
+        let sum = reference(us, &weights[0]) + reference(them, &weights[1]);
+        assert_eq!(
+            i128::from(scalar::sum([us, them], weights)),
+            sum,
+            "scalar width {N}"
+        );
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        assert_eq!(
+            i128::from(super::avx2::sum([us, them], weights)),
+            sum,
+            "AVX2 width {N}"
+        );
+
+        let expected = (sum / i128::from(QA) + i128::from(bias)) * i128::from(SCALE)
+            / (i128::from(QA) * i128::from(QB));
+        assert_eq!(
+            i128::from(evaluate(us, them, weights, bias)),
+            expected,
+            "width {N}, sum {sum}, bias {bias}"
+        );
+    }
+
+    #[test]
+    fn extreme_inputs_match_wide_arithmetic() {
+        check_extremes::<256>();
+        check_extremes::<384>();
+        check_extremes::<512>();
+    }
+
+    fn check_extremes<const N: usize>() {
+        let full = Row([i16::MAX; N]);
+        let off = Row([i16::MIN; N]);
+        // Distinct pair sums in the last vector catch a dropped or repeated lane
+        // in the horizontal reduction, even when the rest of the row saturates.
+        let mut uneven = full;
+        uneven.0[N - 8..].copy_from_slice(&[1, 0, 2, 0, 3, 0, 4, 0]);
+        for weight in [-MAX_OUTPUT_WEIGHT, MAX_OUTPUT_WEIGHT] {
+            let row = Row([weight; N]);
+            let opposite = Row([-weight; N]);
+            for bias in [i16::MIN, i16::MAX] {
+                check_output(&full, &full, &[row, row], bias);
+                check_output(&full, &off, &[row, opposite], bias);
+                check_output(&off, &full, &[row, opposite], bias);
+                check_output(&full, &full, &[row, opposite], bias);
+                check_output(&uneven, &full, &[row, opposite], bias);
+            }
+        }
+    }
+
+    #[test]
+    fn divisions_truncate_towards_zero_after_combining_perspectives() {
+        let mut us = Row([0; HIDDEN]);
+        let mut them = Row([0; HIDDEN]);
+        them.0[0] = 174;
+        for sign in [-1, 1] {
+            let weights = [Row([sign; HIDDEN]); 2];
+            // (18² + 174²) / 255 = 120. Dividing separately gives 119.
+            us.0[0] = 18;
+            assert_eq!(evaluate(&us, &them, &weights, 0), i32::from(sign));
+            // (11² + 174²) / 255 truncates to 119. Deferring that division
+            // until after scaling would give a whole centipawn.
+            us.0[0] = 11;
+            assert_eq!(evaluate(&us, &them, &weights, 0), 0);
+        }
+    }
 
     /// A row of `HIDDEN` values, each drawn from `value`.
     fn row(value: impl Strategy<Value = i16>) -> impl Strategy<Value = Row> {
@@ -120,24 +240,13 @@ mod tests {
 
     proptest! {
         #[test]
-        fn avx2_and_scalar_agree(
+        fn mixed_inputs_match_wide_arithmetic(
             // Half the values lie in or near the clamp's range, half anywhere.
-            values in row(prop_oneof![-32..=QA + 32, any::<i16>()]),
-            weights in row(-MAX_WEIGHT..=MAX_WEIGHT),
+            values in prop::array::uniform2(row(prop_oneof![-32..=QA + 32, any::<i16>()])),
+            weights in prop::array::uniform2(row(-MAX_OUTPUT_WEIGHT..=MAX_OUTPUT_WEIGHT)),
+            bias in any::<i16>(),
         ) {
-            prop_assert_eq!(avx2::dot(&values, &weights), scalar::dot(&values, &weights));
-        }
-    }
-
-    #[test]
-    fn avx2_and_scalar_agree_at_the_largest_sums() {
-        for weight in [-MAX_WEIGHT, MAX_WEIGHT] {
-            let (values, weights) = (Row([i16::MAX; HIDDEN]), Row([weight; HIDDEN]));
-            assert_eq!(
-                avx2::dot(&values, &weights),
-                scalar::dot(&values, &weights),
-                "every weight {weight}"
-            );
+            check_output(&values[0], &values[1], &weights, bias);
         }
     }
 }

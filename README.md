@@ -82,6 +82,7 @@ The Makefile needs GNU make 4.0 or later and `curl`. It runs from `cmd.exe` and
 PowerShell as well as from a Unix shell.
 
 A network file of the wrong size for the engine's architecture fails the build.
+On first use the engine rejects weights outside the [supported bounds](docs/research/nnue-width.md#bounds).
 
 The default build is portable: it uses only the baseline instruction set for your
 target, so the binary runs on any machine of the same architecture.
@@ -178,7 +179,8 @@ The deep **Perft** suite is too slow for CI. Run it by hand in release mode:
 cargo test --release --test perft -- --ignored
 ```
 
-Criterion benchmarks cover move generation, making moves and perft:
+Criterion benchmarks cover move generation, making moves, perft and [evaluation
+throughput](docs/research/nnue-width.md).
 
 ```sh
 cargo bench

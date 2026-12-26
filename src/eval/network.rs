@@ -21,6 +21,9 @@ pub const QA: i16 = 255;
 /// The quantisation of the output weights.
 pub const QB: i32 = 64;
 
+/// Training clips output weights to ±1.98, or ±127 after quantisation by `QB`.
+pub(super) const MAX_OUTPUT_WEIGHT: i16 = 127;
+
 /// Centipawns per unit of the network's float output; the trainer's `eval_scale`.
 pub const SCALE: i32 = 137;
 
@@ -49,10 +52,10 @@ static FILE: &[u8; FILE_SIZE] = {
 /// The embedded network, parsed on first use.
 pub(super) static NETWORK: LazyLock<Network> = LazyLock::new(|| Network::parse(FILE));
 
-/// One row of `HIDDEN` values, aligned to a cache line.
+/// One cache-line-aligned row. Tests exercise the output layer at several widths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C, align(64))]
-pub(super) struct Row(pub(super) [i16; HIDDEN]);
+pub(super) struct Row<const N: usize = HIDDEN>(pub(super) [i16; N]);
 
 impl Row {
     const ZERO: Self = Self([0; HIDDEN]);
@@ -85,12 +88,25 @@ impl Network {
             }
             row
         };
-        let feature_weights = (0..INPUTS).map(|_| row()).collect();
+        let feature_weights: Box<[Row]> = (0..INPUTS).map(|_| row()).collect();
         let feature_bias = Box::new(row());
         let output_weights = Box::new([row(), row()]);
         let output_bias = values
             .next()
             .expect("the file size leaves room for the output bias");
+        // Check once, outside the search. Even a composed position can have at
+        // most 64 active features. Moves remove pieces before adding replacements.
+        let max_weight = max_abs(&feature_weights);
+        let max_bias = max_abs(std::slice::from_ref(&feature_bias));
+        assert!(
+            64 * max_weight + max_bias <= i32::from(i16::MAX),
+            "feature weights up to {max_weight} and biases up to {max_bias} may overflow an accumulator"
+        );
+        let max_output = max_abs(output_weights.as_slice());
+        assert!(
+            max_output <= i32::from(MAX_OUTPUT_WEIGHT),
+            "output weight magnitude {max_output} exceeds {MAX_OUTPUT_WEIGHT}"
+        );
         Self {
             feature_weights,
             feature_bias,
@@ -100,9 +116,34 @@ impl Network {
     }
 }
 
+fn max_abs(rows: &[Row]) -> i32 {
+    rows.iter()
+        .flat_map(|row| &row.0)
+        .map(|&value| i32::from(value).abs())
+        .max()
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "output weight magnitude 128 exceeds 127")]
+    fn rejects_an_output_weight_beyond_the_training_limit() {
+        let mut bytes = FILE.to_vec();
+        let offset = 2 * (INPUTS + 1) * HIDDEN;
+        bytes[offset..offset + 2].copy_from_slice(&(-128_i16).to_le_bytes());
+        Network::parse(bytes.as_slice().try_into().unwrap());
+    }
+
+    #[test]
+    #[should_panic(expected = "may overflow an accumulator")]
+    fn rejects_feature_weights_that_can_overflow_an_accumulator() {
+        let mut bytes = FILE.to_vec();
+        bytes[..2].copy_from_slice(&i16::MIN.to_le_bytes());
+        Network::parse(bytes.as_slice().try_into().unwrap());
+    }
 
     #[test]
     fn the_file_is_read_in_bullets_order() {

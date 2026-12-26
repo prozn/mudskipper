@@ -33,6 +33,10 @@ tune = []
 name = "movegen"
 harness = false
 
+[[bench]]
+name = "eval"
+harness = false
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

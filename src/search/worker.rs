@@ -112,6 +112,10 @@ pub struct Worker {
 impl Worker {
     /// Returns a worker ready to search, which stops when `stop` is raised and shares
     /// `tt` with every other worker holding a clone of it.
+    ///
+    /// # Panics
+    ///
+    /// If the embedded network exceeds the [weight bounds](crate::eval).
     #[must_use]
     pub fn new(stop: StopFlag, tt: TranspositionTable) -> Self {
         Self {

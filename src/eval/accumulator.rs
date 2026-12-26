@@ -1,7 +1,7 @@
 //! The **Accumulator**: the network's hidden layer for one position, kept up to date
 //! move by move.
 
-use super::network::{INPUTS, NETWORK, QA, QB, Row, SCALE};
+use super::network::{INPUTS, NETWORK, Row};
 use super::screlu;
 use crate::chess::{Board, Colour, Move, Piece, PieceType, Square};
 
@@ -14,6 +14,10 @@ pub struct Accumulator {
 
 impl Accumulator {
     /// Builds the accumulator of `board` from scratch.
+    ///
+    /// # Panics
+    ///
+    /// If the embedded network exceeds the [weight bounds](crate::eval).
     #[must_use]
     pub fn new(board: &Board) -> Self {
         let network = &*NETWORK;
@@ -43,9 +47,7 @@ impl Accumulator {
         let network = &*NETWORK;
         let us = &self.perspectives[side_to_move.index()];
         let them = &self.perspectives[(!side_to_move).index()];
-        let sum = screlu::dot(us, &network.output_weights[0])
-            + screlu::dot(them, &network.output_weights[1]);
-        (sum / i32::from(QA) + i32::from(network.output_bias)) * SCALE / (i32::from(QA) * QB)
+        screlu::evaluate(us, them, &network.output_weights, network.output_bias)
     }
 
     /// Writes into `self` the accumulator of the position after `mv` is played in
@@ -173,7 +175,7 @@ impl AccumulatorStack {
     ///
     /// # Panics
     ///
-    /// If `plies` is 0.
+    /// If `plies` is 0 or the embedded network exceeds the [weight bounds](crate::eval).
     #[must_use]
     pub fn new(plies: usize) -> Self {
         assert!(plies > 0, "an accumulator stack needs at least the root");
