@@ -1,11 +1,9 @@
-//! The **Network**'s weights, embedded at build time and parsed once.
+//! The **Network**'s weights, parsed at compile time.
 //!
 //! The file is bullet's `quantised.bin` for a `(768 → HIDDEN)x2 → 1` network: `i16`
 //! values, little-endian, in the order feature weights, feature biases, output weights,
 //! output bias, then padding to a multiple of 64 bytes. The feature weights are
 //! column-major, so each input feature's `HIDDEN` weights are stored together.
-
-use std::sync::LazyLock;
 
 use crate::chess::Square;
 
@@ -42,7 +40,7 @@ const FILE_SIZE: usize = (VALUES * 2).next_multiple_of(64);
 
 /// The network file named by `EVALFILE`, which `.cargo/config.toml` points at
 /// `networks/default.bin` unless the environment sets it.
-static FILE: &[u8; FILE_SIZE] = {
+const FILE: &[u8; FILE_SIZE] = {
     const BYTES: &[u8] = include_bytes!(env!("EVALFILE"));
     assert!(
         BYTES.len() == FILE_SIZE,
@@ -54,8 +52,12 @@ static FILE: &[u8; FILE_SIZE] = {
     }
 };
 
-/// The embedded network, parsed on first use.
-pub(super) static NETWORK: LazyLock<Network> = LazyLock::new(|| Network::parse(FILE));
+/// The parsed weights live in read-only pages shared by engine processes.
+#[expect(
+    long_running_const_eval,
+    reason = "decoding and checking nearly 400,000 weights at compile time"
+)]
+pub(super) static NETWORK: Network = Network::parse(FILE);
 
 /// One cache-line-aligned row. Tests exercise the output layer at several widths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,76 +72,97 @@ impl Row {
 #[derive(Debug)]
 pub(super) struct Network {
     /// Each input feature's weights into the hidden layer.
-    pub(super) feature_weights: Box<[Row]>,
-    pub(super) feature_bias: Box<Row>,
+    pub(super) feature_weights: [Row; INPUTS],
+    pub(super) feature_bias: Row,
     /// Output weights for the side to move's half of the hidden layer, then the other
     /// side's.
-    pub(super) output_weights: Box<[Row; 2]>,
+    pub(super) output_weights: [Row; 2],
     pub(super) output_bias: i16,
 }
 
 impl Network {
     /// Parses a network file of exactly [`FILE_SIZE`] bytes.
-    fn parse(file: &[u8; FILE_SIZE]) -> Self {
-        let mut values = file
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&bytes| i16::from_le_bytes(bytes));
-        let mut row = || {
-            let mut row = Row::ZERO;
-            for (slot, value) in row.0.iter_mut().zip(&mut values) {
-                *slot = value;
-            }
-            row
+    const fn parse(file: &[u8; FILE_SIZE]) -> Self {
+        let (values, _) = file.as_chunks::<2>();
+        let mut offset = 0;
+        #[expect(
+            clippy::large_stack_arrays,
+            reason = "parsed at compile time except in tests, which use a larger stack"
+        )]
+        let mut network = Self {
+            feature_weights: [Row::ZERO; INPUTS],
+            feature_bias: Row::ZERO,
+            output_weights: [Row::ZERO; 2],
+            output_bias: 0,
         };
-        let feature_weights: Box<[Row]> = (0..INPUTS).map(|_| row()).collect();
-        let feature_bias = Box::new(row());
-        let output_weights = Box::new([row(), row()]);
-        let output_bias = values
-            .next()
-            .expect("the file size leaves room for the output bias");
+        let max_weight = read_rows(values, &mut offset, &mut network.feature_weights);
+        let max_bias = read_rows(
+            values,
+            &mut offset,
+            std::slice::from_mut(&mut network.feature_bias),
+        );
         // Moves remove pieces before adding replacements, so the same bound
         // covers every intermediate sum.
-        let max_weight = max_abs(&feature_weights);
-        let max_bias = max_abs(std::slice::from_ref(&feature_bias));
         assert!(
-            MAX_ACTIVE_FEATURES * max_weight + max_bias <= i32::from(i16::MAX),
-            "feature weights up to {max_weight} and biases up to {max_bias} may overflow an accumulator"
+            MAX_ACTIVE_FEATURES * max_weight + max_bias <= i16::MAX as i32,
+            "feature weights and biases may overflow an accumulator (64 × max |weight| + max |bias| must be at most 32767)"
         );
-        let max_output = max_abs(output_weights.as_slice());
+        let max_output = read_rows(values, &mut offset, &mut network.output_weights);
         assert!(
-            max_output <= i32::from(MAX_OUTPUT_WEIGHT),
-            "output weight magnitude {max_output} exceeds {MAX_OUTPUT_WEIGHT}"
+            max_output <= MAX_OUTPUT_WEIGHT as i32,
+            "output weight magnitude exceeds the training limit of 127"
         );
-        Self {
-            feature_weights,
-            feature_bias,
-            output_weights,
-            output_bias,
-        }
+        network.output_bias = i16::from_le_bytes(values[offset]);
+        network
     }
 }
 
-fn max_abs(rows: &[Row]) -> i32 {
-    rows.iter()
-        .flat_map(|row| &row.0)
-        .map(|&value| i32::from(value).abs())
-        .max()
-        .unwrap_or_default()
+/// Reads consecutive rows and returns the largest magnitude for the bounds check.
+const fn read_rows(values: &[[u8; 2]], offset: &mut usize, rows: &mut [Row]) -> i32 {
+    let mut largest = 0;
+    let mut i = 0;
+    while i < rows.len() {
+        let mut j = 0;
+        while j < HIDDEN {
+            let value = i16::from_le_bytes(values[*offset]);
+            *offset += 1;
+            rows[i].0[j] = value;
+            let magnitude = (value as i32).abs();
+            if magnitude > largest {
+                largest = magnitude;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    largest
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // Parsing by value needs room for the 771 KiB network and its temporaries.
+    fn parse_on_large_stack(bytes: Vec<u8>) {
+        let result = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                Network::parse(bytes.as_slice().try_into().unwrap());
+            })
+            .unwrap()
+            .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
     #[test]
-    #[should_panic(expected = "output weight magnitude 128 exceeds 127")]
+    #[should_panic(expected = "output weight magnitude exceeds the training limit of 127")]
     fn rejects_an_output_weight_beyond_the_training_limit() {
         let mut bytes = FILE.to_vec();
         let offset = 2 * (INPUTS + 1) * HIDDEN;
         bytes[offset..offset + 2].copy_from_slice(&(-128_i16).to_le_bytes());
-        Network::parse(bytes.as_slice().try_into().unwrap());
+        parse_on_large_stack(bytes);
     }
 
     #[test]
@@ -147,12 +170,12 @@ mod tests {
     fn rejects_feature_weights_that_can_overflow_an_accumulator() {
         let mut bytes = FILE.to_vec();
         bytes[..2].copy_from_slice(&i16::MIN.to_le_bytes());
-        Network::parse(bytes.as_slice().try_into().unwrap());
+        parse_on_large_stack(bytes);
     }
 
     #[test]
     fn the_file_is_read_in_bullets_order() {
-        let network = &*NETWORK;
+        let network = &NETWORK;
         let value = |index: usize| i16::from_le_bytes([FILE[2 * index], FILE[2 * index + 1]]);
         assert_eq!(network.feature_weights.len(), INPUTS);
         assert_eq!(network.feature_weights[1].0[0], value(HIDDEN));
