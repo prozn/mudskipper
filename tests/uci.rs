@@ -705,8 +705,69 @@ fn go_depth_reports_being_mated_as_a_negative_mate_score() {
     assert_eq!(final_score(&reply), "mate -1");
 }
 
+const FORCED_REPLY: &str = "position startpos moves e2e4 f7f6 d1h5";
+
 #[test]
-fn go_depth_without_legal_moves_returns_bestmove_0000() {
+fn game_clock_searches_the_only_reply_for_one_iteration() {
+    let mut engine = Engine::start();
+    engine.send(FORCED_REPLY);
+    let reply = search(&mut engine, "wtime 8000 btime 8000 winc 80 binc 80");
+    assert_eq!(best_move(&reply), "g7g6");
+    let lines = depth_lines(&reply);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(info_field(lines[0], "depth"), Some("1"));
+    assert_eq!(check_info_line(lines[0]).first(), Some(&"g7g6"));
+}
+
+#[test]
+fn game_clock_keeps_searching_when_there_are_several_replies() {
+    let mut engine = Engine::start();
+    let legal = perft_moves(&mut engine);
+    let reply = search(&mut engine, "wtime 8000 btime 8000 winc 80 binc 80");
+    assert!(legal.iter().any(|mv| mv == best_move(&reply)));
+    assert!(
+        depth_lines(&reply)
+            .iter()
+            .any(|line| info_field(line, "depth") == Some("2")),
+        "{:?}",
+        reply.before
+    );
+}
+
+#[test]
+fn explicit_limits_keep_searching_a_forced_reply_even_with_a_clock() {
+    let mut engine = Engine::start();
+    engine.send(FORCED_REPLY);
+    for (limits, field, expected) in [
+        ("btime 60000 depth 3", "depth", "3"),
+        ("nodes 5000 btime 60000", "nodes", "5000"),
+    ] {
+        let reply = search(&mut engine, limits);
+        assert_eq!(best_move(&reply), "g7g6", "{limits}");
+        let last = depth_lines(&reply).pop().expect("completed iteration");
+        assert_eq!(info_field(last, field), Some(expected), "{limits}: {last}");
+    }
+
+    // Movetime takes precedence even when the game clock has expired.
+    let reply = search(&mut engine, "btime 0 movetime 200");
+    assert_eq!(best_move(&reply), "g7g6");
+    assert!(
+        depth_lines(&reply)
+            .iter()
+            .any(|line| info_field(line, "depth") == Some("2")),
+        "{:?}",
+        reply.before
+    );
+
+    engine.send("go infinite btime 60000");
+    engine.read_line_matching("depth 2", |line| line.starts_with("info depth 2 "));
+    engine.send("stop");
+    let reply = engine.read_line_matching("a bestmove line", |line| line.starts_with("bestmove "));
+    assert_eq!(best_move(&reply), "g7g6");
+}
+
+#[test]
+fn search_without_legal_moves_returns_bestmove_0000() {
     let mut engine = Engine::start();
     for position in [
         // Fool's mate: White is checkmated.
@@ -715,8 +776,11 @@ fn go_depth_without_legal_moves_returns_bestmove_0000() {
         "fen 7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",
     ] {
         engine.send(&format!("position {position}"));
-        let reply = search(&mut engine, "depth 3");
-        assert_eq!(reply.line, "bestmove 0000", "after position {position}");
+        for limits in ["depth 3", "wtime 8000 btime 8000"] {
+            let reply = search(&mut engine, limits);
+            assert_eq!(reply.line, "bestmove 0000", "{position} go {limits}");
+            assert_eq!(depth_lines(&reply), [] as [&str; 0]);
+        }
     }
 }
 

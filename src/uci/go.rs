@@ -25,8 +25,10 @@ pub(super) enum Go {
 /// A `go` command that asks for a search.
 #[derive(Debug, Default)]
 pub(super) struct SearchRequest {
-    /// The depth and node limits.
-    pub limits: Limits,
+    /// The requested depth limit.
+    pub depth: Option<u32>,
+    /// The requested node limit.
+    pub nodes: Option<u64>,
     /// The time to search for, from `movetime`.
     pub movetime: Option<Duration>,
     /// Each side's clock, from `wtime`, `btime`, `winc` and `binc`, indexed by colour.
@@ -62,8 +64,8 @@ impl SearchRequest {
     fn set(&mut self, parameter: Parameter, value: &str) -> Result<(), GoError> {
         let name = parameter.name();
         match parameter {
-            Parameter::Depth => self.limits.depth = Some(parse_count(name, value)?),
-            Parameter::Nodes => self.limits.nodes = Some(parse_count(name, value)?),
+            Parameter::Depth => self.depth = Some(parse_count(name, value)?),
+            Parameter::Nodes => self.nodes = Some(parse_count(name, value)?),
             Parameter::MoveTime => self.movetime = Some(parse_millis(name, value)?),
             Parameter::WhiteTime => {
                 self.clock_mut(Colour::White).time = Some(parse_millis(name, value)?);
@@ -101,14 +103,20 @@ impl SearchRequest {
             increment: increment.unwrap_or_default(),
             moves_to_go: self.moves_to_go,
         });
-        let time = match (self.movetime, clock) {
-            (Some(movetime), _) => Some(TimeLimit::movetime(movetime, overhead)),
-            (None, Some(clock)) => Some(TimeLimit::clock(clock, overhead)),
-            (None, None) => None,
+        let mut limits = Limits {
+            depth: self.depth,
+            nodes: self.nodes,
+            ..Limits::default()
         };
-        let limits = Limits {
-            time,
-            ..self.limits
+        limits.time = match (self.movetime, clock) {
+            (Some(movetime), _) => Some(TimeLimit::movetime(movetime, overhead)),
+            (None, Some(clock)) => {
+                // A fixed search limit or infinite analysis still needs deeper iterations.
+                limits.stop_on_forced_move =
+                    !self.infinite && self.depth.is_none() && self.nodes.is_none();
+                Some(TimeLimit::clock(clock, overhead))
+            }
+            (None, None) => None,
         };
         SearchPlan {
             limits,
