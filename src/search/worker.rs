@@ -1,7 +1,7 @@
 //! The engine's workers and the search each one runs.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -77,6 +77,33 @@ pub struct Report<'pv> {
     pub pv: &'pv [Move],
 }
 
+pub(crate) enum SearchUpdate<'a> {
+    Progress(&'a Report<'a>),
+    ReducedThreads(usize),
+}
+
+/// The position and start time common to every worker in one table generation.
+struct Root<'a> {
+    game: &'a Game,
+    start: Instant,
+    moves: MoveList,
+}
+
+impl<'a> Root<'a> {
+    fn new(game: &'a Game, tt: &TranspositionTable) -> Self {
+        tt.new_search();
+        Self {
+            game,
+            start: Instant::now(),
+            moves: game.board().legal_moves(),
+        }
+    }
+
+    fn forced(&self, limits: Limits) -> bool {
+        limits.stop_on_forced_move && self.moves.len() == 1
+    }
+}
+
 /// The engine's workers, sharing a transposition table and a stop flag.
 #[derive(Debug)]
 pub(crate) struct Workers {
@@ -121,36 +148,55 @@ impl Workers {
         &mut self,
         game: &Game,
         limits: Limits,
-        report: impl FnMut(&Report<'_>),
-        refused: impl FnOnce(usize),
+        mut update: impl FnMut(SearchUpdate<'_>),
     ) -> Option<Move> {
-        if self.helpers.is_empty() {
-            return self.main.search(game, limits, report);
-        }
-
-        self.main.tt.new_search();
-        let start = Instant::now();
-        let moves = game.board().legal_moves();
+        let root = Root::new(game, &self.main.tt);
         // Even a skipped or refused helper must not contribute its previous search.
         for count in &self.main.helper_nodes {
             count.0.store(0, Ordering::Relaxed);
         }
-        if moves.is_empty() || (limits.stop_on_forced_move && moves.len() == 1) {
-            return self.main.run(game, &moves, start, limits, report);
+        if self.helpers.is_empty() || root.moves.is_empty() || root.forced(limits) {
+            return self
+                .main
+                .run(&root, limits, |r| update(SearchUpdate::Progress(r)));
         }
 
+        // Keep early helpers from consuming the budget while later ones start.
+        // A fixed-size barrier would strand them if the OS refused a thread.
+        let ready = OnceLock::new();
+        let stop = self.main.stop.clone();
+        let out_of_time = || {
+            stop.is_raised()
+                || limits
+                    .time
+                    .is_some_and(|time| root.start.elapsed() >= time.hard)
+        };
         thread::scope(|scope| {
             for (index, helper) in self.helpers.iter_mut().enumerate() {
+                if out_of_time() {
+                    break;
+                }
                 let spawned = thread::Builder::new().spawn_scoped(scope, || {
-                    helper.run(game, &moves, start, Limits::default(), |_| {});
+                    if *ready.wait() {
+                        helper.run(&root, Limits::default(), |_| {});
+                    }
                 });
                 if spawned.is_err() {
-                    refused(index + 1);
+                    update(SearchUpdate::ReducedThreads(index + 1));
                     break;
                 }
             }
-            let best = self.main.run(game, &moves, start, limits, report);
+            let best = self.main.run(&root, limits, |report| {
+                // The main worker must have a searched move before helpers can
+                // exhaust a small node budget.
+                if report.depth == 1 {
+                    let _ = ready.set(!out_of_time());
+                }
+                update(SearchUpdate::Progress(report));
+            });
             self.main.stop.raise();
+            // A tiny local node limit can end the search without a first report.
+            let _ = ready.set(false);
             best
         })
     }
@@ -249,26 +295,22 @@ impl Worker {
         limits: Limits,
         report: impl FnMut(&Report<'_>),
     ) -> Option<Move> {
-        self.tt.new_search();
-        let start = Instant::now();
-        self.run(game, &game.board().legal_moves(), start, limits, report)
+        self.run(&Root::new(game, &self.tt), limits, report)
     }
 
     /// Searches in the current table generation.
     fn run(
         &mut self,
-        game: &Game,
-        legal_moves: &MoveList,
-        start: Instant,
+        root: &Root<'_>,
         limits: Limits,
         mut report: impl FnMut(&Report<'_>),
     ) -> Option<Move> {
-        self.start = start;
+        self.start = root.start;
         self.nodes = 0;
         self.publish_nodes();
-        let board = game.board();
-        let mut best_move = *legal_moves.first()?;
-        self.keys.clone_from(game.history());
+        let board = root.game.board();
+        let mut best_move = *root.moves.first()?;
+        self.keys.clone_from(root.game.history());
         self.tree = KeyHistory::new();
         self.stack[0] = Frame::ROOT;
         self.accumulators.refresh(board);
@@ -279,7 +321,7 @@ impl Worker {
         self.interruptible = false;
         self.stopped = false;
 
-        let max_depth = if limits.stop_on_forced_move && legal_moves.len() == 1 {
+        let max_depth = if root.forced(limits) {
             1
         } else {
             limits.depth.unwrap_or(MAX_DEPTH).clamp(1, MAX_DEPTH)

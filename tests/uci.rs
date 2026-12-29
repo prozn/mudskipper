@@ -899,6 +899,16 @@ fn four_threads_report_more_nodes_at_the_same_depth() {
 }
 
 #[test]
+fn small_shared_node_budget_still_returns_a_searched_move() {
+    let mut engine = four_thread_engine();
+    let reply = search(&mut engine, "nodes 1024");
+    let last = depth_lines(&reply)
+        .pop()
+        .expect("missing main worker report");
+    assert_eq!(check_info_line(last).first(), Some(&best_move(&reply)));
+}
+
+#[test]
 fn four_threads_share_the_node_limit() {
     let mut engine = four_thread_engine();
     // A descheduled main worker can miss several helper updates. Check the
