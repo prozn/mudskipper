@@ -48,6 +48,8 @@ pub struct Limits {
     pub soft_nodes: Option<u64>,
     /// How long the search may run.
     pub time: Option<TimeLimit>,
+    /// Stop after depth one if there is only one legal move at the root.
+    pub stop_on_forced_move: bool,
 }
 
 /// Progress of a search, reported after each completed iteration and when it stops.
@@ -161,7 +163,8 @@ impl Worker {
         self.start = Instant::now();
         self.tt.new_search();
         let board = game.board();
-        let mut best_move = *board.legal_moves().first()?;
+        let legal_moves = board.legal_moves();
+        let mut best_move = *legal_moves.first()?;
         self.keys.clone_from(game.history());
         self.tree = KeyHistory::new();
         self.stack[0] = Frame::ROOT;
@@ -174,9 +177,11 @@ impl Worker {
         self.interruptible = false;
         self.stopped = false;
 
-        let max_depth = limits
-            .depth
-            .map_or(MAX_DEPTH, |depth| depth.clamp(1, MAX_DEPTH));
+        let max_depth = if limits.stop_on_forced_move && legal_moves.len() == 1 {
+            1
+        } else {
+            limits.depth.unwrap_or(MAX_DEPTH).clamp(1, MAX_DEPTH)
+        };
         let mut completed: Option<Iteration> = None;
         let mut previous_score = None;
         for depth in 1..=max_depth {
