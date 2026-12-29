@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use super::MAX_PLY;
@@ -80,6 +81,7 @@ pub struct Report<'pv> {
 #[derive(Debug)]
 pub(crate) struct Workers {
     main: Worker,
+    helpers: Vec<Worker>,
 }
 
 impl Workers {
@@ -88,18 +90,30 @@ impl Workers {
     pub fn new(stop: StopFlag, hash_mb: usize) -> Self {
         Self {
             main: Worker::new(stop, TranspositionTable::new(hash_mb)),
+            helpers: Vec::new(),
         }
     }
 
     /// Clears the table and forgets all history between games.
     pub fn reset(&mut self) {
         self.main.tt.clear();
-        self.main = Worker::new(self.main.stop.clone(), self.main.tt.clone());
+        self.set_threads(self.helpers.len() + 1);
     }
 
     /// Replaces the table and forgets all history.
     pub fn resize_hash(&mut self, hash_mb: usize) {
-        *self = Self::new(self.main.stop.clone(), hash_mb);
+        self.main.tt = TranspositionTable::new(hash_mb);
+        self.set_threads(self.helpers.len() + 1);
+    }
+
+    /// Rebuilds every worker, keeping the table but forgetting history.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.main = Worker::new(self.main.stop.clone(), self.main.tt.clone());
+        self.helpers.clear();
+        self.helpers.resize_with(threads - 1, || {
+            Worker::new(self.main.stop.clone(), self.main.tt.clone())
+        });
+        self.main.helper_nodes = self.helpers.iter().map(|h| h.published.clone()).collect();
     }
 
     /// Starts one table generation for the whole search and returns the main worker's move.
@@ -108,9 +122,37 @@ impl Workers {
         game: &Game,
         limits: Limits,
         report: impl FnMut(&Report<'_>),
+        refused: impl FnOnce(usize),
     ) -> Option<Move> {
+        if self.helpers.is_empty() {
+            return self.main.search(game, limits, report);
+        }
+
         self.main.tt.new_search();
-        self.main.run(game, limits, report)
+        let start = Instant::now();
+        let moves = game.board().legal_moves();
+        // Even a skipped or refused helper must not contribute its previous search.
+        for count in &self.main.helper_nodes {
+            count.0.store(0, Ordering::Relaxed);
+        }
+        if moves.is_empty() || (limits.stop_on_forced_move && moves.len() == 1) {
+            return self.main.run(game, &moves, start, limits, report);
+        }
+
+        thread::scope(|scope| {
+            for (index, helper) in self.helpers.iter_mut().enumerate() {
+                let spawned = thread::Builder::new().spawn_scoped(scope, || {
+                    helper.run(game, &moves, start, Limits::default(), |_| {});
+                });
+                if spawned.is_err() {
+                    refused(index + 1);
+                    break;
+                }
+            }
+            let best = self.main.run(game, &moves, start, limits, report);
+            self.main.stop.raise();
+            best
+        })
     }
 }
 
@@ -208,21 +250,23 @@ impl Worker {
         report: impl FnMut(&Report<'_>),
     ) -> Option<Move> {
         self.tt.new_search();
-        self.run(game, limits, report)
+        let start = Instant::now();
+        self.run(game, &game.board().legal_moves(), start, limits, report)
     }
 
     /// Searches in the current table generation.
     fn run(
         &mut self,
         game: &Game,
+        legal_moves: &MoveList,
+        start: Instant,
         limits: Limits,
         mut report: impl FnMut(&Report<'_>),
     ) -> Option<Move> {
-        self.start = Instant::now();
+        self.start = start;
         self.nodes = 0;
         self.publish_nodes();
         let board = game.board();
-        let legal_moves = board.legal_moves();
         let mut best_move = *legal_moves.first()?;
         self.keys.clone_from(game.history());
         self.tree = KeyHistory::new();

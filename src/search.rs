@@ -1,6 +1,6 @@
 //! Alpha-beta search.
 //!
-//! `Workers` owns the engine's search state. Only the main [`Worker`] runs for now.
+//! `Workers` owns the engine's search state. Its workers share a table and a stop flag.
 //! Bench and Datagen each use a single worker directly.
 
 mod history;

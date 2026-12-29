@@ -151,7 +151,14 @@ Every SPRT and tune ends games early with the same settings:
 - **LTC**: 40+0.4. Changes whose benefit should grow with depth, such as pruning and
   reductions, run it after passing STC.
 
-Both use `Threads=1` and `Hash=16`.
+By default both use `Threads=1` and `Hash=16`.
+
+### Multi-threaded tests
+
+Use more than one thread when measuring the gain from extra workers or testing changes
+to how workers share the transposition table, count nodes or stop. Keep `Hash` equal on
+both sides. At STC, allow about 16 MB per thread on the side with more threads. For
+example, when testing four threads against one, set `Hash=64` on both sides.
 
 ### Bounds
 
