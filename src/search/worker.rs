@@ -78,7 +78,7 @@ pub struct Report<'pv> {
 
 /// The engine's workers, sharing a transposition table and a stop flag.
 #[derive(Debug)]
-pub struct Workers {
+pub(crate) struct Workers {
     main: Worker,
 }
 
