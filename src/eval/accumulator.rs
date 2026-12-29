@@ -14,15 +14,11 @@ pub struct Accumulator {
 
 impl Accumulator {
     /// Builds the accumulator of `board` from scratch.
-    ///
-    /// # Panics
-    ///
-    /// If the embedded network exceeds the [weight bounds](crate::eval).
     #[must_use]
     pub fn new(board: &Board) -> Self {
-        let network = &*NETWORK;
+        let network = &NETWORK;
         let mut accumulator = Self {
-            perspectives: [*network.feature_bias; 2],
+            perspectives: [network.feature_bias; 2],
         };
         for colour in Colour::ALL {
             for piece_type in PieceType::ALL {
@@ -44,7 +40,7 @@ impl Accumulator {
     /// Evaluates the position in centipawns for `side_to_move`, unclamped.
     #[must_use]
     pub fn evaluate(&self, side_to_move: Colour) -> i32 {
-        let network = &*NETWORK;
+        let network = &NETWORK;
         let us = &self.perspectives[side_to_move.index()];
         let them = &self.perspectives[(!side_to_move).index()];
         screlu::evaluate(us, them, &network.output_weights, network.output_bias)
@@ -53,7 +49,7 @@ impl Accumulator {
     /// Writes into `self` the accumulator of the position after `mv` is played in
     /// `board`, whose accumulator is `parent`.
     fn make_from(&mut self, parent: &Self, board: &Board, mv: Move) {
-        let network = &*NETWORK;
+        let network = &NETWORK;
         let change = Change::of(board, mv);
         for perspective in Colour::ALL {
             let row = |(piece, square): (Piece, Square)| {
@@ -175,7 +171,7 @@ impl AccumulatorStack {
     ///
     /// # Panics
     ///
-    /// If `plies` is 0 or the embedded network exceeds the [weight bounds](crate::eval).
+    /// If `plies` is 0.
     #[must_use]
     pub fn new(plies: usize) -> Self {
         assert!(plies > 0, "an accumulator stack needs at least the root");

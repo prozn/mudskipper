@@ -90,8 +90,7 @@ const POSITIONS: [&str; 50] = [
 ///
 /// # Panics
 ///
-/// If the embedded network exceeds the [weight bounds](crate::eval) or one of the
-/// fixed Bench positions has an invalid FEN.
+/// If one of the fixed Bench positions has an invalid FEN.
 pub fn run(depth: u32, output: &mut impl Write) -> io::Result<()> {
     let tt = TranspositionTable::new(HASH_MB);
     let mut total_nodes = 0;

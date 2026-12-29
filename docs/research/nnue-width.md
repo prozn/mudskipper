@@ -14,7 +14,7 @@ pieces, but the FEN parser accepts composed positions with all 64 squares occupi
 Incremental updates remove pieces before inserting replacements, so the same bound
 covers intermediate sums.
 
-On first use the loader requires `64 × max |feature weight| + max |feature bias| ≤ 32,767`
+The build requires `64 × max |feature weight| + max |feature bias| ≤ 32,767`
 to keep every accumulator in `i16`. At a maximum weight magnitude of 505, the largest
 supported bias magnitude is **447** (`32,767 − 64 × 505`). Smaller weights leave
 more room for bias. The control's maximum bias magnitude is 192, giving 32,512.
