@@ -53,7 +53,7 @@ const FILE: &[u8; FILE_SIZE] = {
 };
 
 /// The parsed weights live in read-only pages shared by engine processes.
-#[allow(
+#[expect(
     long_running_const_eval,
     reason = "decoding and checking nearly 400,000 weights at compile time"
 )]
@@ -105,12 +105,12 @@ impl Network {
         // covers every intermediate sum.
         assert!(
             MAX_ACTIVE_FEATURES * max_weight + max_bias <= i16::MAX as i32,
-            "feature weights and biases may overflow an accumulator"
+            "feature weights and biases may overflow an accumulator (64 × max |weight| + max |bias| must be at most 32767)"
         );
         let max_output = read_rows(values, &mut offset, &mut network.output_weights);
         assert!(
             max_output <= MAX_OUTPUT_WEIGHT as i32,
-            "output weight magnitude exceeds the training limit"
+            "output weight magnitude exceeds the training limit of 127"
         );
         network.output_bias = i16::from_le_bytes(values[offset]);
         network
@@ -157,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "output weight magnitude exceeds the training limit")]
+    #[should_panic(expected = "output weight magnitude exceeds the training limit of 127")]
     fn rejects_an_output_weight_beyond_the_training_limit() {
         let mut bytes = FILE.to_vec();
         let offset = 2 * (INPUTS + 1) * HIDDEN;
