@@ -745,7 +745,9 @@ fn explicit_limits_keep_searching_a_forced_reply_even_with_a_clock() {
     ] {
         let reply = search(&mut engine, limits);
         assert_eq!(best_move(&reply), "g7g6", "{limits}");
-        let last = depth_lines(&reply).pop().expect("completed iteration");
+        let last = depth_lines(&reply)
+            .pop()
+            .unwrap_or_else(|| panic!("no info depth line for go {limits}: {:?}", reply.before));
         assert_eq!(info_field(last, field), Some(expected), "{limits}: {last}");
     }
 
