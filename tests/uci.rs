@@ -724,7 +724,8 @@ fn game_clock_keeps_searching_when_there_are_several_replies() {
     let mut engine = Engine::start();
     let legal = perft_moves(&mut engine);
     let reply = search(&mut engine, "wtime 8000 btime 8000 winc 80 binc 80");
-    assert!(legal.iter().any(|mv| mv == best_move(&reply)));
+    let best = best_move(&reply);
+    assert!(legal.iter().any(|mv| mv == best), "illegal bestmove {best}");
     assert!(
         depth_lines(&reply)
             .iter()
@@ -779,7 +780,11 @@ fn search_without_legal_moves_returns_bestmove_0000() {
         for limits in ["depth 3", "wtime 8000 btime 8000"] {
             let reply = search(&mut engine, limits);
             assert_eq!(reply.line, "bestmove 0000", "{position} go {limits}");
-            assert_eq!(depth_lines(&reply), [] as [&str; 0]);
+            assert_eq!(
+                depth_lines(&reply),
+                [] as [&str; 0],
+                "{position} go {limits}"
+            );
         }
     }
 }
