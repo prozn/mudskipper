@@ -1,5 +1,7 @@
-//! The state one search thread owns, and the search it runs.
+//! The engine's workers and the search each one runs.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::MAX_PLY;
@@ -74,6 +76,50 @@ pub struct Report<'pv> {
     pub pv: &'pv [Move],
 }
 
+/// The engine's workers, sharing a transposition table and a stop flag.
+#[derive(Debug)]
+pub struct Workers {
+    main: Worker,
+}
+
+impl Workers {
+    /// Creates the main worker with an empty table of `hash_mb` MiB.
+    #[must_use]
+    pub fn new(stop: StopFlag, hash_mb: usize) -> Self {
+        Self {
+            main: Worker::new(stop, TranspositionTable::new(hash_mb)),
+        }
+    }
+
+    /// Clears the table and forgets all history between games.
+    pub fn reset(&mut self) {
+        self.main.tt.clear();
+        self.main = Worker::new(self.main.stop.clone(), self.main.tt.clone());
+    }
+
+    /// Replaces the table and forgets all history.
+    pub fn resize_hash(&mut self, hash_mb: usize) {
+        *self = Self::new(self.main.stop.clone(), hash_mb);
+    }
+
+    /// Starts one table generation for the whole search and returns the main worker's move.
+    pub fn search(
+        &mut self,
+        game: &Game,
+        limits: Limits,
+        report: impl FnMut(&Report<'_>),
+    ) -> Option<Move> {
+        self.main.tt.new_search();
+        self.main.run(game, limits, report)
+    }
+}
+
+/// Each worker writes only its own cache line. Readers need a count, with no
+/// ordering relative to the worker's other writes.
+#[derive(Debug, Default)]
+#[repr(align(64))]
+struct PublishedNodes(AtomicU64);
+
 /// The state one search thread owns: its principal variation table, node counter, move
 /// ordering statistics and the keys of the positions leading to the one it is searching,
 /// plus the flag that stops it and the transposition table it shares with other threads.
@@ -100,6 +146,9 @@ pub struct Worker {
     /// as `stack`.
     accumulators: AccumulatorStack,
     nodes: u64,
+    published: Arc<PublishedNodes>,
+    /// The main worker adds these snapshots to its exact local count.
+    helper_nodes: Vec<Arc<PublishedNodes>>,
     seldepth: usize,
     limits: Limits,
     /// When the search started.
@@ -127,6 +176,8 @@ impl Worker {
             stack: [Frame::ROOT; MAX_PLY + 1],
             accumulators: AccumulatorStack::new(MAX_PLY + 1),
             nodes: 0,
+            published: Arc::default(),
+            helper_nodes: Vec::new(),
             seldepth: 0,
             limits: Limits::default(),
             start: Instant::now(),
@@ -154,10 +205,22 @@ impl Worker {
         &mut self,
         game: &Game,
         limits: Limits,
+        report: impl FnMut(&Report<'_>),
+    ) -> Option<Move> {
+        self.tt.new_search();
+        self.run(game, limits, report)
+    }
+
+    /// Searches in the current table generation.
+    fn run(
+        &mut self,
+        game: &Game,
+        limits: Limits,
         mut report: impl FnMut(&Report<'_>),
     ) -> Option<Move> {
         self.start = Instant::now();
-        self.tt.new_search();
+        self.nodes = 0;
+        self.publish_nodes();
         let board = game.board();
         let legal_moves = board.legal_moves();
         let mut best_move = *legal_moves.first()?;
@@ -167,7 +230,6 @@ impl Worker {
         self.accumulators.refresh(board);
         self.killers = Killers::new();
         self.reductions.refresh();
-        self.nodes = 0;
         self.seldepth = 0;
         self.limits = limits;
         self.interruptible = false;
@@ -199,15 +261,16 @@ impl Worker {
                 self.pv.line(0),
             );
             best_move = iteration.pv[0];
-            report(&iteration.report(self.nodes, self.start.elapsed(), self.tt.hashfull()));
+            report(&iteration.report(self.total_nodes(), self.start.elapsed(), self.tt.hashfull()));
             completed = Some(iteration);
             self.interruptible = true;
         }
         if self.stopped
             && let Some(iteration) = &completed
         {
-            report(&iteration.report(self.nodes, self.start.elapsed(), self.tt.hashfull()));
+            report(&iteration.report(self.total_nodes(), self.start.elapsed(), self.tt.hashfull()));
         }
+        self.publish_nodes();
         Some(best_move)
     }
 
@@ -681,17 +744,36 @@ impl Worker {
         eval
     }
 
+    fn publish_nodes(&self) {
+        self.published.0.store(self.nodes, Ordering::Relaxed);
+    }
+
+    fn total_nodes(&self) -> u64 {
+        self.helper_nodes.iter().fold(self.nodes, |total, count| {
+            total + count.0.load(Ordering::Relaxed)
+        })
+    }
+
     /// Reports whether the limits or the stop flag say the search must stop, and if so
     /// marks it stopped.
     fn should_stop(&mut self) -> bool {
         if self.limits.nodes.is_some_and(|limit| self.nodes >= limit)
-            || (self.interruptible
-                && self.nodes.is_multiple_of(CHECK_INTERVAL)
-                && (self.stop.is_raised() || self.hard_time_is_up()))
+            || (self.nodes.is_multiple_of(CHECK_INTERVAL) && self.check_limits())
         {
             self.stopped = true;
         }
         self.stopped
+    }
+
+    /// Exchange counts and check the clock only at intervals. The local node limit
+    /// is still checked at every node, so a single worker stops exactly on the limit.
+    #[cold]
+    fn check_limits(&self) -> bool {
+        self.publish_nodes();
+        self.limits
+            .nodes
+            .is_some_and(|limit| self.total_nodes() >= limit)
+            || (self.interruptible && (self.stop.is_raised() || self.hard_time_is_up()))
     }
 
     /// Reports whether the soft node limit or the soft time limit says to start no new
@@ -699,7 +781,7 @@ impl Worker {
     fn soft_limit_is_reached(&self, last: &Iteration) -> bool {
         self.limits
             .soft_nodes
-            .is_some_and(|limit| self.nodes >= limit)
+            .is_some_and(|limit| self.total_nodes() >= limit)
             || self.limits.time.is_some_and(|time| {
                 self.start.elapsed() >= time.soft_after((last.depth > 1).then_some(last.stability))
             })

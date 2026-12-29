@@ -8,12 +8,12 @@ use std::fmt::{self, Write as _};
 use std::io::{self, BufRead, Write};
 use std::ops::ControlFlow;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
 use crate::chess::{Board, CastlingNotation, Game, ParseFenError, ParseMoveError, Piece, Square};
 use crate::eval;
-use crate::search::{Report, Score, StopFlag, TranspositionTable, Worker};
+use crate::search::{Report, Score, StopFlag, Workers};
 
 use go::{Go, SearchPlan, parse_go};
 use options::{Applied, Options};
@@ -132,13 +132,9 @@ struct Search {
 struct Engine {
     game: Game,
     options: Options,
-    /// The worker that runs every search. The search thread holds its lock for the whole
-    /// search, reporting under it, and the loop touches it only when no search is running,
-    /// so the lock is never contended. It lets the worker stay put rather than travel to
-    /// the search thread and back.
-    worker: Arc<Mutex<Worker>>,
-    /// The transposition table, shared with the worker, sized by the `Hash` option.
-    tt: TranspositionTable,
+    /// The search thread holds this lock throughout the search. The loop takes it
+    /// only while idle, so the lock is never contended.
+    workers: Arc<Mutex<Workers>>,
     /// The running search, if any.
     search: Option<Search>,
     stop: StopFlag,
@@ -165,12 +161,11 @@ impl Engine {
     fn new(events: Sender<Event>) -> Self {
         let stop = StopFlag::new();
         let options = Options::new();
-        let tt = TranspositionTable::new(options.hash_mb as usize);
+        let workers = Workers::new(stop.clone(), options.hash_mb as usize);
         Self {
             game: Game::startpos(),
             options,
-            worker: Arc::new(Mutex::new(Worker::new(stop.clone(), tt.clone()))),
-            tt,
+            workers: Arc::new(Mutex::new(workers)),
             search: None,
             stop,
             events,
@@ -274,12 +269,14 @@ impl Engine {
             Some("isready") => writeln!(output, "readyok")?,
             Some("ucinewgame") => {
                 self.game = Game::startpos();
-                self.reset_search_state();
+                self.workers().reset();
             }
             Some("setoption") => match self.options.set(line) {
                 Ok(Applied::Stored) => {}
-                Ok(Applied::ClearHash) => self.reset_search_state(),
-                Ok(Applied::ResizeHash) => self.resize_transposition_table(),
+                Ok(Applied::ClearHash) => self.workers().reset(),
+                Ok(Applied::ResizeHash) => {
+                    self.workers().resize_hash(self.options.hash_mb as usize);
+                }
                 Err(err) => writeln!(output, "info string invalid setoption: {err}")?,
             },
             Some("position") => match parse_position(line, notation) {
@@ -311,29 +308,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Makes the next search forget whatever earlier searches taught it, keeping the
-    /// position and the options. Both `ucinewgame` and `Clear Hash` come here, so that
-    /// both clear the transposition table and every other piece of search state.
-    ///
-    /// Only called while no search is running, so the worker lock is free.
-    fn reset_search_state(&mut self) {
-        self.tt.clear();
-        self.replace_worker();
-    }
-
-    /// Replaces the transposition table with an empty one of the size the `Hash` option
-    /// now gives, which also resets the rest of the search state.
-    ///
-    /// Only called while no search is running, so the worker lock is free.
-    fn resize_transposition_table(&mut self) {
-        self.tt = TranspositionTable::new(self.options.hash_mb as usize);
-        self.replace_worker();
-    }
-
-    /// Gives the engine a fresh worker sharing the current transposition table.
-    fn replace_worker(&mut self) {
-        *self.worker.lock().expect("worker lock poisoned") =
-            Worker::new(self.stop.clone(), self.tt.clone());
+    /// Called only while idle, when the search thread has released the lock.
+    fn workers(&self) -> MutexGuard<'_, Workers> {
+        self.workers.lock().expect("workers lock poisoned")
     }
 
     /// Starts searching the current position on a new thread as `plan` says. An infinite
@@ -350,19 +327,19 @@ impl Engine {
             self.stop.lower();
         }
         let wait_for_stop = infinite && !input_ended;
-        let worker = Arc::clone(&self.worker);
+        let workers = Arc::clone(&self.workers);
         let game = self.game.clone();
         let notation = self.options.mode.castling_notation();
         let events = self.events.clone();
         let thread = thread::Builder::new()
             .name("search".to_owned())
             .spawn(move || {
-                let mut worker = worker.lock().expect("worker lock poisoned");
+                let mut workers = workers.lock().expect("workers lock poisoned");
                 // A send fails only once the loop has ended, and then nobody is listening.
-                let best = worker.search(&game, limits, |report| {
+                let best = workers.search(&game, limits, |report| {
                     let _ = events.send(Event::SearchOutput(info_line(report, notation)));
                 });
-                drop(worker);
+                drop(workers);
                 let bestmove = match best {
                     Some(mv) => format!("bestmove {}", mv.display(notation)),
                     None => "bestmove 0000".to_owned(),

@@ -1,8 +1,7 @@
 //! Alpha-beta search.
 //!
-//! A [`Worker`] owns all the state one search thread needs, so that several can later
-//! search the same position side by side (Lazy SMP). Only one runs for now. The
-//! [`TranspositionTable`] is the one thing they share.
+//! [`Workers`] owns the engine's search state. Only the main [`Worker`] runs for now.
+//! Bench and Datagen each use a single worker directly.
 
 mod history;
 mod ordering;
@@ -19,7 +18,7 @@ pub use score::Score;
 pub use stop::StopFlag;
 pub use time::{Clock, TimeLimit};
 pub use tt::TranspositionTable;
-pub use worker::{Limits, Report, Worker};
+pub use worker::{Limits, Report, Worker, Workers};
 
 /// Deepest ply the search reaches, counting quiescence search, and the length of the
 /// longest principal variation.
