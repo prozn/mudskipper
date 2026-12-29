@@ -85,8 +85,20 @@ A **Network** trained on a small amount of **Training data** to prove the pipeli
 
 ## Search
 
+**Lazy SMP**:
+Several workers searching the same position at once, each running its own full search, sharing only the **Transposition table**. The work is never divided up: a worker gains by finding results the others have already stored.
+_Avoid_: Parallel search (covers schemes that divide the tree)
+
+**Main worker**:
+The worker that obeys the search's limits, reports its progress and supplies the best move. With one thread it is the only worker.
+_Avoid_: Main thread (ambiguous with the thread that handles UCI commands), master
+
+**Helper**:
+Any worker other than the **Main worker**. It searches only to fill the **Transposition table**, until the main worker's search ends.
+_Avoid_: Slave, helper thread
+
 **Transposition table**:
-A table, shared by every search thread, that remembers results from positions already searched, keyed by Zobrist key. Reaching the same position by a different move order then reuses that work. Its size is set by the `Hash` option.
+A table, shared by every worker, that remembers results from positions already searched, keyed by Zobrist key. Reaching the same position by a different move order then reuses that work. Its size is set by the `Hash` option.
 _Avoid_: Hash table, hash (except as the UCI option's name), TT (in prose)
 
 **Pruning**:
@@ -113,7 +125,7 @@ _Avoid_: SEE (in prose), exchange evaluation
 A **Quiet move** that recently caused a beta cutoff at the same ply of the current search, tried in sibling nodes straight after the **Noisy moves**. Two are kept per ply, and they are forgotten at the start of each search.
 
 **History**:
-**Quiet history** and **Noisy history** together: scores learned from beta cutoffs, kept between searches and forgotten on `ucinewgame`.
+**Quiet history** and **Noisy history** together: scores learned from beta cutoffs, kept between searches and forgotten on `ucinewgame`. Each worker learns its own.
 _Avoid_: History table (except for one of the arrays itself), key history (that is the record of earlier positions for **Repetition**)
 
 **Quiet history**:
