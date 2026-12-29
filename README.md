@@ -89,9 +89,8 @@ target, so the binary runs on any machine of the same architecture.
 
 ## Building for SPRT
 
-SPRTs run on OpenBench, which builds both engines itself with the makefile in
-`openbench/sprt` (see [CONTRIBUTING.md](CONTRIBUTING.md#openbench)). To run one locally
-with fastchess instead, build both engines the same way. Build each one from its own
+SPRTs run on Plyforge, which builds both engines itself (see
+[CONTRIBUTING.md](CONTRIBUTING.md#plyforge)). To run one locally with fastchess instead, build both engines the same way. Build each one from its own
 checkout with `target-cpu=native`, giving each binary a distinct name:
 
 ```sh
@@ -157,7 +156,7 @@ Both output modes accept the following options after the path.
 ## Tune build
 
 The `tune` Cargo feature builds the **Tune build**, which exposes every **Search
-parameter** as a UCI option for **SPSA** tuning on OpenBench. [CONTRIBUTING.md](CONTRIBUTING.md#spsa-tuning)
+parameter** as a UCI option for **SPSA** tuning on Plyforge. [CONTRIBUTING.md](CONTRIBUTING.md#spsa-tuning)
 describes how to build it and run a tune.
 
 ## Development
