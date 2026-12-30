@@ -19,7 +19,7 @@ It offers these UCI options:
 | Option | Type | Default | Effect |
 |---|---|---|---|
 | `Hash` | spin, 1 to 65536 | 16 | Transposition table size in MB. Setting it clears the table. |
-| `Threads` | spin, 1 to 1024 | 1 | Search threads. Accepted, but only one thread is used for now. |
+| `Threads` | spin, 1 to 1024 | 1 | Search threads. Workers share the transposition table. Bench and Datagen ignore this setting. |
 | `Move Overhead` | spin, 0 to 5000 | 10 | Milliseconds kept back from every move's time, to cover GUI and network lag. |
 | `Clear Hash` | button | | Clears the transposition table, as `ucinewgame` also does. |
 | `UCI_Chess960` | check | false | Chess960 castling notation, described below. |
@@ -167,7 +167,14 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs the same three checks on Linux and Windows, with the network fetched by
+The four UCI tests that measure elapsed time are skipped in debug builds. Run them
+one at a time in release mode to avoid competition for CPU time.
+
+```sh
+cargo test --release --test uci wall_clock_ -- --test-threads=1
+```
+
+CI runs these checks on Linux and Windows, with the network fetched by
 `make net`. It also checks that `bench` reports
 the node count given by the `Bench:` line of the head commit message.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch, SPRT and commit message workflow.

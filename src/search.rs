@@ -1,6 +1,6 @@
 //! Alpha-beta search.
 //!
-//! `Workers` owns the engine's search state. Only the main [`Worker`] runs for now.
+//! `Workers` owns the engine's search state. Its workers share a table and a stop flag.
 //! Bench and Datagen each use a single worker directly.
 
 mod history;
@@ -18,8 +18,8 @@ pub use score::Score;
 pub use stop::StopFlag;
 pub use time::{Clock, TimeLimit};
 pub use tt::TranspositionTable;
-pub(crate) use worker::Workers;
 pub use worker::{Limits, Report, Worker};
+pub(crate) use worker::{SearchUpdate, Workers};
 
 /// Deepest ply the search reaches, counting quiescence search, and the length of the
 /// longest principal variation.

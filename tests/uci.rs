@@ -473,6 +473,12 @@ fn eval_of_mirrored_positions_is_equal_and_opposite() {
     }
 }
 
+fn four_thread_engine() -> Engine {
+    let mut engine = Engine::start();
+    engine.send("setoption name Threads value 4");
+    engine
+}
+
 /// Sends `go` with `limits` and returns the `bestmove` reply with the lines before it.
 fn search(engine: &mut Engine, limits: &str) -> Reply {
     engine.send(&format!("go {limits}"));
@@ -537,37 +543,39 @@ fn go_depth_returns_a_legal_bestmove_with_well_formed_info_lines() {
         "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
         "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
     ];
-    let mut engine = Engine::start();
-    for fen in positions {
-        engine.send(&format!("position fen {fen}"));
-        let legal = perft_moves(&mut engine);
-        let reply = search(&mut engine, "depth 3");
-        let best = best_move(&reply);
-        assert!(
-            legal.iter().any(|mv| mv == best),
-            "bestmove {best} is not legal in {fen}"
-        );
-        let lines = depth_lines(&reply);
-        assert!(
-            !lines.is_empty(),
-            "no info lines for {fen}: {:?}",
-            reply.before
-        );
-        for line in &lines {
-            let pv = check_info_line(line);
-            assert!(!pv.is_empty(), "pv should not be empty: {line:?}");
+    for start in [Engine::start, four_thread_engine] {
+        let mut engine = start();
+        for fen in positions {
+            engine.send(&format!("position fen {fen}"));
+            let legal = perft_moves(&mut engine);
+            let reply = search(&mut engine, "depth 3");
+            let best = best_move(&reply);
+            assert!(
+                legal.iter().any(|mv| mv == best),
+                "bestmove {best} is not legal in {fen}"
+            );
+            let lines = depth_lines(&reply);
+            assert!(
+                !lines.is_empty(),
+                "no info lines for {fen}: {:?}",
+                reply.before
+            );
+            for line in &lines {
+                let pv = check_info_line(line);
+                assert!(!pv.is_empty(), "pv should not be empty: {line:?}");
+            }
+            let last = lines.last().expect("lines is not empty");
+            assert_eq!(
+                info_field(last, "depth"),
+                Some("3"),
+                "last info line should report the requested depth for {fen}"
+            );
+            assert_eq!(
+                check_info_line(last).first(),
+                Some(&best),
+                "pv should start with the best move for {fen}"
+            );
         }
-        let last = lines.last().expect("lines is not empty");
-        assert_eq!(
-            info_field(last, "depth"),
-            Some("3"),
-            "last info line should report the requested depth for {fen}"
-        );
-        assert_eq!(
-            check_info_line(last).first(),
-            Some(&best),
-            "pv should start with the best move for {fen}"
-        );
     }
 }
 
@@ -588,12 +596,14 @@ fn go_depth_finds_mate_in_one_and_mate_in_two() {
         ("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1", "a1a8", "mate 1"),
         ("r5k1/5ppp/8/8/8/8/1R6/1R4K1 w - - 0 1", "b2b8", "mate 2"),
     ];
-    let mut engine = Engine::start();
-    for (fen, mating_move, score) in cases {
-        engine.send(&format!("position fen {fen}"));
-        let reply = search(&mut engine, "depth 4");
-        assert_eq!(best_move(&reply), mating_move, "best move in {fen}");
-        assert_eq!(final_score(&reply), score, "score in {fen}");
+    for start in [Engine::start, four_thread_engine] {
+        let mut engine = start();
+        for (fen, mating_move, score) in cases {
+            engine.send(&format!("position fen {fen}"));
+            let reply = search(&mut engine, "depth 4");
+            assert_eq!(best_move(&reply), mating_move, "best move in {fen}");
+            assert_eq!(final_score(&reply), score, "score in {fen}");
+        }
     }
 }
 
@@ -709,14 +719,16 @@ const FORCED_REPLY: &str = "position startpos moves e2e4 f7f6 d1h5";
 
 #[test]
 fn game_clock_searches_the_only_reply_for_one_iteration() {
-    let mut engine = Engine::start();
-    engine.send(FORCED_REPLY);
-    let reply = search(&mut engine, "wtime 8000 btime 8000 winc 80 binc 80");
-    assert_eq!(best_move(&reply), "g7g6");
-    let lines = depth_lines(&reply);
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(info_field(lines[0], "depth"), Some("1"));
-    assert_eq!(check_info_line(lines[0]).first(), Some(&"g7g6"));
+    for start in [Engine::start, four_thread_engine] {
+        let mut engine = start();
+        engine.send(FORCED_REPLY);
+        let reply = search(&mut engine, "wtime 8000 btime 8000 winc 80 binc 80");
+        assert_eq!(best_move(&reply), "g7g6");
+        let lines = depth_lines(&reply);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(info_field(lines[0], "depth"), Some("1"));
+        assert_eq!(check_info_line(lines[0]).first(), Some(&"g7g6"));
+    }
 }
 
 #[test]
@@ -771,22 +783,24 @@ fn explicit_limits_keep_searching_a_forced_reply_even_with_a_clock() {
 
 #[test]
 fn search_without_legal_moves_returns_bestmove_0000() {
-    let mut engine = Engine::start();
-    for position in [
-        // Fool's mate: White is checkmated.
-        "startpos moves f2f3 e7e5 g2g4 d8h4",
-        // Black is stalemated.
-        "fen 7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",
-    ] {
-        engine.send(&format!("position {position}"));
-        for limits in ["depth 3", "wtime 8000 btime 8000"] {
-            let reply = search(&mut engine, limits);
-            assert_eq!(reply.line, "bestmove 0000", "{position} go {limits}");
-            assert_eq!(
-                depth_lines(&reply),
-                [] as [&str; 0],
-                "{position} go {limits}"
-            );
+    for start in [Engine::start, four_thread_engine] {
+        let mut engine = start();
+        for position in [
+            // Fool's mate: White is checkmated.
+            "startpos moves f2f3 e7e5 g2g4 d8h4",
+            // Black is stalemated.
+            "fen 7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",
+        ] {
+            engine.send(&format!("position {position}"));
+            for limits in ["depth 3", "wtime 8000 btime 8000"] {
+                let reply = search(&mut engine, limits);
+                assert_eq!(reply.line, "bestmove 0000", "{position} go {limits}");
+                assert_eq!(
+                    depth_lines(&reply),
+                    [] as [&str; 0],
+                    "{position} go {limits}"
+                );
+            }
         }
     }
 }
@@ -866,6 +880,63 @@ fn hashfull_is_reported_in_permille_and_grows_as_the_table_fills() {
     );
 }
 
+fn final_nodes(reply: &Reply) -> u64 {
+    let line = depth_lines(reply).pop().expect("missing final depth");
+    info_field(line, "nodes")
+        .and_then(|nodes| nodes.parse().ok())
+        .unwrap_or_else(|| panic!("no node count in {line:?}"))
+}
+
+#[test]
+fn four_threads_report_more_nodes_at_the_same_depth() {
+    let single = final_nodes(&search(&mut Engine::start(), "depth 9"));
+    let mut engine = four_thread_engine();
+    let parallel = final_nodes(&search(&mut engine, "depth 9"));
+    assert!(
+        parallel > single,
+        "{parallel} nodes with four threads, {single} with one"
+    );
+}
+
+#[test]
+fn small_shared_node_budget_still_returns_a_searched_move() {
+    let mut engine = four_thread_engine();
+    let reply = search(&mut engine, "nodes 1024");
+    let last = depth_lines(&reply)
+        .pop()
+        .expect("missing main worker report");
+    assert_eq!(check_info_line(last).first(), Some(&best_move(&reply)));
+}
+
+#[test]
+fn four_threads_share_the_node_limit() {
+    let mut engine = four_thread_engine();
+    // A descheduled main worker can miss several helper updates. Check the
+    // typical overshoot across searches, allowing one batch per thread.
+    let mut counts = [0; 5];
+    for nodes in &mut counts {
+        *nodes = final_nodes(&search(&mut engine, "nodes 20480"));
+        assert!(*nodes >= 20_480, "stopped early at {nodes} nodes");
+    }
+    counts.sort_unstable();
+    assert!(counts[2] <= 20_480 + 4 * 1024, "node counts: {counts:?}");
+}
+
+#[test]
+fn changing_threads_keeps_the_table_until_clear_hash() {
+    let mut engine = Engine::start();
+    let cold = final_nodes(&search(&mut engine, "depth 8"));
+    engine.send("setoption name Threads value 4");
+    engine.send("setoption name Threads value 1");
+    let warm = final_nodes(&search(&mut engine, "depth 8"));
+    assert!(
+        warm < cold,
+        "{warm} nodes with a warm table, {cold} with an empty one"
+    );
+    engine.send("setoption name Clear Hash");
+    assert_eq!(final_nodes(&search(&mut engine, "depth 8")), cold);
+}
+
 #[test]
 fn go_nodes_stops_near_the_node_limit_with_a_legal_bestmove() {
     let mut engine = Engine::start();
@@ -942,7 +1013,8 @@ fn go_searchmoves_is_ignored_with_an_info_string() {
 }
 
 #[test]
-fn go_drops_an_invalid_value_with_an_info_string_and_keeps_the_other_limits() {
+#[cfg_attr(debug_assertions, ignore = "wall-clock test requires a release build")]
+fn wall_clock_go_drops_an_invalid_value_with_an_info_string_and_keeps_the_other_limits() {
     let mut engine = Engine::start();
     let legal = perft_moves(&mut engine);
     let (reply, elapsed) = timed_search(&mut engine, "depth abc movetime 200");
@@ -992,58 +1064,67 @@ fn start_infinite_search(engine: &mut Engine, position: &str) -> Vec<String> {
 }
 
 #[test]
-fn go_infinite_then_stop_returns_a_legal_bestmove_promptly() {
-    let mut engine = Engine::start();
-    let legal = start_infinite_search(&mut engine, "startpos");
-    let sent = Instant::now();
-    engine.send("stop");
-    let reply = engine.read_line_matching("a bestmove line", |line| line.starts_with("bestmove "));
-    let elapsed = sent.elapsed();
-    let best = best_move(&reply);
-    assert!(
-        legal.iter().any(|mv| mv == best),
-        "bestmove {best} is not legal"
-    );
-    assert!(
-        elapsed < Duration::from_millis(100),
-        "bestmove took {elapsed:?} after stop"
-    );
-    engine.send("isready");
-    engine.expect_line("readyok");
+#[cfg_attr(debug_assertions, ignore = "wall-clock test requires a release build")]
+fn wall_clock_go_infinite_then_stop_returns_a_legal_bestmove_promptly() {
+    for start in [Engine::start, four_thread_engine] {
+        let mut engine = start();
+        let legal = start_infinite_search(&mut engine, "startpos");
+        let sent = Instant::now();
+        engine.send("stop");
+        let reply =
+            engine.read_line_matching("a bestmove line", |line| line.starts_with("bestmove "));
+        let elapsed = sent.elapsed();
+        let best = best_move(&reply);
+        assert!(
+            legal.iter().any(|mv| mv == best),
+            "bestmove {best} is not legal"
+        );
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "bestmove took {elapsed:?} after stop"
+        );
+        engine.send("isready");
+        engine.expect_line("readyok");
+    }
 }
 
 #[test]
 fn go_infinite_waits_for_stop_even_when_the_search_ends_early() {
     // Bare kings are drawn after any move and White has only Kh2, so the search reaches
     // its deepest depth almost at once.
-    let mut engine = Engine::start();
-    let legal = start_infinite_search(&mut engine, "fen 8/8/8/8/8/8/5k2/7K w - - 0 1");
-    let quiet = engine.lines_for(Duration::from_millis(200));
-    assert!(
-        !quiet.iter().any(|line| line.starts_with("bestmove")),
-        "bestmove before stop: {quiet:?}"
-    );
-    engine.send("stop");
-    let reply = engine.read_line_matching("a bestmove line", |line| line.starts_with("bestmove "));
-    assert_eq!(legal, [best_move(&reply)]);
+    for start in [Engine::start, four_thread_engine] {
+        let mut engine = start();
+        let legal = start_infinite_search(&mut engine, "fen 8/8/8/8/8/8/5k2/7K w - - 0 1");
+        let quiet = engine.lines_for(Duration::from_millis(200));
+        assert!(
+            !quiet.iter().any(|line| line.starts_with("bestmove")),
+            "bestmove before stop: {quiet:?}"
+        );
+        engine.send("stop");
+        let reply =
+            engine.read_line_matching("a bestmove line", |line| line.starts_with("bestmove "));
+        assert_eq!(legal, [best_move(&reply)]);
+    }
 }
 
 #[test]
 fn isready_during_go_infinite_returns_readyok_without_ending_the_search() {
-    let mut engine = Engine::start();
-    start_infinite_search(&mut engine, "startpos");
-    engine.send("isready");
-    let before = engine.expect_line("readyok");
-    let after = engine.lines_for(Duration::from_millis(200));
-    assert!(
-        !before
-            .iter()
-            .chain(&after)
-            .any(|line| line.starts_with("bestmove")),
-        "isready ended the search: {before:?} then {after:?}"
-    );
-    engine.send("stop");
-    engine.read_line_matching("a bestmove line", |line| line.starts_with("bestmove "));
+    for start in [Engine::start, four_thread_engine] {
+        let mut engine = start();
+        start_infinite_search(&mut engine, "startpos");
+        engine.send("isready");
+        let before = engine.expect_line("readyok");
+        let after = engine.lines_for(Duration::from_millis(200));
+        assert!(
+            !before
+                .iter()
+                .chain(&after)
+                .any(|line| line.starts_with("bestmove")),
+            "isready ended the search: {before:?} then {after:?}"
+        );
+        engine.send("stop");
+        engine.read_line_matching("a bestmove line", |line| line.starts_with("bestmove "));
+    }
 }
 
 #[test]
@@ -1070,11 +1151,13 @@ fn commands_sent_during_a_search_run_after_its_bestmove() {
 
 #[test]
 fn quit_during_a_search_exits_cleanly() {
-    let mut engine = Engine::start();
-    start_infinite_search(&mut engine, "startpos");
-    engine.send("quit");
-    let status = engine.wait_exit();
-    assert!(status.success(), "engine exited with {status}");
+    for start in [Engine::start, four_thread_engine] {
+        let mut engine = start();
+        start_infinite_search(&mut engine, "startpos");
+        engine.send("quit");
+        let status = engine.wait_exit();
+        assert!(status.success(), "engine exited with {status}");
+    }
 }
 
 #[test]
@@ -1108,7 +1191,8 @@ fn timed_search(engine: &mut Engine, limits: &str) -> (Reply, Duration) {
 }
 
 #[test]
-fn go_movetime_returns_a_legal_bestmove_close_to_the_time_given() {
+#[cfg_attr(debug_assertions, ignore = "wall-clock test requires a release build")]
+fn wall_clock_go_movetime_returns_a_legal_bestmove_close_to_the_time_given() {
     let mut engine = Engine::start();
     let legal = perft_moves(&mut engine);
     let (reply, elapsed) = timed_search(&mut engine, "movetime 200");
@@ -1124,31 +1208,34 @@ fn go_movetime_returns_a_legal_bestmove_close_to_the_time_given() {
 }
 
 #[test]
-fn go_with_little_clock_time_never_exceeds_the_time_left_minus_move_overhead() {
-    let mut engine = Engine::start();
-    engine.send("setoption name Move Overhead value 100");
-    // The side to move has 500 ms left, so the reply must come within 400 ms. The other
-    // side's ample time must not be used.
-    for (position, clock) in [
-        ("startpos", "wtime 500 btime 60000"),
-        ("startpos moves e2e4", "wtime 60000 btime 500 winc 0 binc 0"),
-        (
-            "startpos",
-            "wtime 500 btime 500 winc 100 binc 100 movestogo 1",
-        ),
-    ] {
-        engine.send(&format!("position {position}"));
-        let legal = perft_moves(&mut engine);
-        let (reply, elapsed) = timed_search(&mut engine, clock);
-        let best = best_move(&reply);
-        assert!(
-            legal.iter().any(|mv| mv == best),
-            "bestmove {best} is not legal after {position}"
-        );
-        assert!(
-            elapsed < Duration::from_millis(400),
-            "go {clock} after {position} took {elapsed:?}"
-        );
+#[cfg_attr(debug_assertions, ignore = "wall-clock test requires a release build")]
+fn wall_clock_go_with_little_clock_time_never_exceeds_the_time_left_minus_move_overhead() {
+    for start in [Engine::start, four_thread_engine] {
+        let mut engine = start();
+        engine.send("setoption name Move Overhead value 100");
+        // The side to move has 500 ms left, so the reply must come within 400 ms. The other
+        // side's ample time must not be used.
+        for (position, clock) in [
+            ("startpos", "wtime 500 btime 60000"),
+            ("startpos moves e2e4", "wtime 60000 btime 500 winc 0 binc 0"),
+            (
+                "startpos",
+                "wtime 500 btime 500 winc 100 binc 100 movestogo 1",
+            ),
+        ] {
+            engine.send(&format!("position {position}"));
+            let legal = perft_moves(&mut engine);
+            let (reply, elapsed) = timed_search(&mut engine, clock);
+            let best = best_move(&reply);
+            assert!(
+                legal.iter().any(|mv| mv == best),
+                "bestmove {best} is not legal after {position}"
+            );
+            assert!(
+                elapsed < Duration::from_millis(400),
+                "go {clock} after {position} took {elapsed:?}"
+            );
+        }
     }
 }
 

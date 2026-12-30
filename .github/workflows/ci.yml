@@ -41,7 +41,7 @@ jobs:
         run: cargo clippy --all-targets --locked --features datagen -- -D warnings
       - name: Clippy (tune)
         run: cargo clippy --all-targets --locked --features tune -- -D warnings
-      # Runs every test, including datagen's and the Tune build's.
+      # Includes Datagen and the Tune build. The bench job runs the wall-clock tests.
       - name: Test
         run: cargo test --locked --features datagen,tune
       # The builds above are portable, so they leave out the AVX2 evaluation. x86-64-v3 is
@@ -105,6 +105,8 @@ jobs:
           make net
       - name: Build
         run: cargo build --release --locked
+      - name: UCI wall-clock tests
+        run: cargo test --release --locked --test uci wall_clock_ -- --test-threads=1
       - name: Check Bench signature
         shell: bash
         run: |

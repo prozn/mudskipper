@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 
 use crate::chess::{Board, CastlingNotation, Game, ParseFenError, ParseMoveError, Piece, Square};
 use crate::eval;
-use crate::search::{Report, Score, StopFlag, Workers};
+use crate::search::{Report, Score, SearchUpdate, StopFlag, Workers};
 
 use go::{Go, SearchPlan, parse_go};
 use options::{Applied, Options};
@@ -272,6 +272,9 @@ impl Engine {
                 self.workers().reset();
             }
             Some("setoption") => match self.options.set(line) {
+                Ok(Applied::SetThreads) => {
+                    self.workers().set_threads(self.options.threads as usize);
+                }
                 Ok(Applied::Stored) => {}
                 Ok(Applied::ClearHash) => self.workers().reset(),
                 Ok(Applied::ResizeHash) => {
@@ -336,8 +339,14 @@ impl Engine {
             .spawn(move || {
                 let mut workers = workers.lock().expect("workers lock poisoned");
                 // A send fails only once the loop has ended, and then nobody is listening.
-                let best = workers.search(&game, limits, |report| {
-                    let _ = events.send(Event::SearchOutput(info_line(report, notation)));
+                let best = workers.search(&game, limits, |update| {
+                    let line = match update {
+                        SearchUpdate::Progress(report) => info_line(report, notation),
+                        SearchUpdate::ReducedThreads(running) => format!(
+                            "info string could not start all search threads, using {running}"
+                        ),
+                    };
+                    let _ = events.send(Event::SearchOutput(line));
                 });
                 drop(workers);
                 let bestmove = match best {

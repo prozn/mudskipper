@@ -63,7 +63,7 @@ const HASH: Spin = Spin {
     max: 65_536,
 };
 
-/// Number of search threads. Only one is used for now.
+/// Number of search threads.
 const THREADS: Spin = Spin {
     name: "Threads",
     default: 1,
@@ -95,7 +95,7 @@ pub(super) struct Options {
     pub move_overhead: Duration,
     /// The transposition table size in megabytes.
     pub hash_mb: u32,
-    /// The number of search threads asked for, kept for when more than one can be used.
+    /// The number of search threads.
     pub threads: u32,
 }
 
@@ -159,6 +159,7 @@ impl Options {
             return Ok(Applied::ResizeHash);
         } else if is(THREADS.name) {
             self.threads = THREADS.parse(value)?;
+            return Ok(Applied::SetThreads);
         } else if is(MOVE_OVERHEAD.name) {
             self.move_overhead = Duration::from_millis(MOVE_OVERHEAD.parse(value)?.into());
         } else if is(CLEAR_HASH) {
@@ -188,6 +189,8 @@ pub(super) enum Applied {
     ClearHash,
     /// `Hash` was set: the caller must resize the transposition table to the new size.
     ResizeHash,
+    /// The caller must rebuild the workers for the requested thread count.
+    SetThreads,
 }
 
 /// Why a `setoption` command was rejected.
