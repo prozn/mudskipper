@@ -1013,7 +1013,8 @@ fn go_searchmoves_is_ignored_with_an_info_string() {
 }
 
 #[test]
-fn go_drops_an_invalid_value_with_an_info_string_and_keeps_the_other_limits() {
+#[cfg_attr(debug_assertions, ignore = "wall-clock test requires a release build")]
+fn wall_clock_go_drops_an_invalid_value_with_an_info_string_and_keeps_the_other_limits() {
     let mut engine = Engine::start();
     let legal = perft_moves(&mut engine);
     let (reply, elapsed) = timed_search(&mut engine, "depth abc movetime 200");
@@ -1063,7 +1064,8 @@ fn start_infinite_search(engine: &mut Engine, position: &str) -> Vec<String> {
 }
 
 #[test]
-fn go_infinite_then_stop_returns_a_legal_bestmove_promptly() {
+#[cfg_attr(debug_assertions, ignore = "wall-clock test requires a release build")]
+fn wall_clock_go_infinite_then_stop_returns_a_legal_bestmove_promptly() {
     for start in [Engine::start, four_thread_engine] {
         let mut engine = start();
         let legal = start_infinite_search(&mut engine, "startpos");
@@ -1189,7 +1191,8 @@ fn timed_search(engine: &mut Engine, limits: &str) -> (Reply, Duration) {
 }
 
 #[test]
-fn go_movetime_returns_a_legal_bestmove_close_to_the_time_given() {
+#[cfg_attr(debug_assertions, ignore = "wall-clock test requires a release build")]
+fn wall_clock_go_movetime_returns_a_legal_bestmove_close_to_the_time_given() {
     let mut engine = Engine::start();
     let legal = perft_moves(&mut engine);
     let (reply, elapsed) = timed_search(&mut engine, "movetime 200");
@@ -1205,7 +1208,8 @@ fn go_movetime_returns_a_legal_bestmove_close_to_the_time_given() {
 }
 
 #[test]
-fn go_with_little_clock_time_never_exceeds_the_time_left_minus_move_overhead() {
+#[cfg_attr(debug_assertions, ignore = "wall-clock test requires a release build")]
+fn wall_clock_go_with_little_clock_time_never_exceeds_the_time_left_minus_move_overhead() {
     for start in [Engine::start, four_thread_engine] {
         let mut engine = start();
         engine.send("setoption name Move Overhead value 100");
