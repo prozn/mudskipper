@@ -237,13 +237,16 @@ mod tests {
         them.0[0] = 174;
         for sign in [-1, 1] {
             let weights = [Row([sign; HIDDEN]); 2];
+            // At scale 110 one centipawn requires 16320 / 110 ≈ 148.36.
+            // Bias the combined result so 120 crosses that boundary and 119 does not.
+            let bias = 29 * sign;
             // (18² + 174²) / 255 = 120. Dividing separately gives 119.
             us.0[0] = 18;
-            assert_eq!(evaluate(&us, &them, &weights, 0), i32::from(sign));
-            // (11² + 174²) / 255 truncates to 119. Deferring that division
+            assert_eq!(evaluate(&us, &them, &weights, bias), i32::from(sign));
+            // (14² + 174²) / 255 truncates to 119. Deferring that division
             // until after scaling would give a whole centipawn.
-            us.0[0] = 11;
-            assert_eq!(evaluate(&us, &them, &weights, 0), 0);
+            us.0[0] = 14;
+            assert_eq!(evaluate(&us, &them, &weights, bias), 0);
         }
     }
 

@@ -192,7 +192,8 @@ fn setting_a_search_parameter_changes_the_search_until_it_is_restored() {
 
 #[test]
 fn setting_a_reduction_parameter_rebuilds_the_tables_until_it_is_restored() {
-    const DEPTH: u32 = 8;
+    // With gen4-512, NOISY_LMR_BASE at its minimum leaves depth 8 unchanged.
+    const DEPTH: u32 = 9;
     // NOISY_LMR_BASE at its minimum checks that a negative base is accepted.
     const REDUCTION_PARAMS: [(&str, i32, i32); 4] = [
         ("QUIET_LMR_BASE", 79, 150),
