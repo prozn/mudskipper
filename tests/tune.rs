@@ -7,16 +7,16 @@ mod common;
 
 use common::Engine;
 
-/// Group A, as #94 lists it, with the defaults tuned in #84 and re-tuned in #107 and #160
+/// Group A, as #94 lists it, with defaults tuned in #84, #107, #160 and #176
 /// (`SEE_PRUNING_HISTORY_DIVISOR` re-tuned with group C instead): name, default, min and
 /// max.
 const GROUP_A: [(&str, i32, i32, i32); 6] = [
-    ("RFP_MARGIN", 37, 20, 160),
-    ("FP_BASE_MARGIN", 91, 20, 250),
-    ("FP_DEPTH_MARGIN", 57, 20, 160),
-    ("SEE_PRUNING_DEPTH_MARGIN", 70, 30, 180),
+    ("RFP_MARGIN", 32, 20, 160),
+    ("FP_BASE_MARGIN", 96, 20, 250),
+    ("FP_DEPTH_MARGIN", 56, 20, 160),
+    ("SEE_PRUNING_DEPTH_MARGIN", 67, 30, 180),
     ("SEE_PRUNING_HISTORY_DIVISOR", 88, 16, 256),
-    ("ASPIRATION_DELTA", 15, 5, 50),
+    ("ASPIRATION_DELTA", 12, 5, 50),
 ];
 
 /// Group B, as #94 lists it, with the defaults tuned in #97 (`HISTORY_DIVISOR` re-tuned
