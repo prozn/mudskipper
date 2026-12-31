@@ -163,7 +163,6 @@ fn nodes_at_depth_in(engine: &mut Engine, position: &str, depth: u32) -> u64 {
 fn setting_a_search_parameter_changes_the_search_until_it_is_restored() {
     // Since reverse futility pruning gained its improving term (#107), NMP_DEPTH_REDUCTION
     // at its minimum no longer changes the node count in POSITION at depth 8.
-    const DEPTH: u32 = 9;
     let mut engine = Engine::start();
     for (name, default, min, max) in tree_params() {
         // NMP and LMR already start at their minimum depths. Earlier aspiration windows leave
@@ -173,19 +172,25 @@ fn setting_a_search_parameter_changes_the_search_until_it_is_restored() {
         } else {
             min
         };
+        // With gen4-512-mixed, the noisy malus settings need one more ply
+        // to affect the node count in this position.
+        let depth = match name {
+            "NOISY_MALUS_OFFSET" | "NOISY_MAX_MALUS" => 10,
+            _ => 9,
+        };
         let position = position_for(name);
-        let baseline = nodes_at_depth_in(&mut engine, position, DEPTH);
+        let baseline = nodes_at_depth_in(&mut engine, position, depth);
         engine.send(&format!("setoption name {name} value {value}"));
-        let changed = nodes_at_depth_in(&mut engine, position, DEPTH);
+        let changed = nodes_at_depth_in(&mut engine, position, depth);
         assert_ne!(
             changed, baseline,
-            "setting {name} to {value} should change the node count at depth {DEPTH}"
+            "setting {name} to {value} should change the node count at depth {depth}"
         );
         engine.send(&format!("setoption name {name} value {default}"));
-        let restored = nodes_at_depth_in(&mut engine, position, DEPTH);
+        let restored = nodes_at_depth_in(&mut engine, position, depth);
         assert_eq!(
             restored, baseline,
-            "restoring {name} to {default} should restore the node count at depth {DEPTH}"
+            "restoring {name} to {default} should restore the node count at depth {depth}"
         );
     }
 }
