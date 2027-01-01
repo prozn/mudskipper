@@ -1400,11 +1400,11 @@ mod tests {
 
     #[test]
     fn reverse_futility_margin_is_a_ply_smaller_when_improving() {
-        // RFP_MARGIN is 37: 111 at depth 3, or 74 when improving.
-        assert!(reverse_futility_prunes(Node::NonPv, 3, 111, false, 0));
-        assert!(!reverse_futility_prunes(Node::NonPv, 3, 110, false, 0));
-        assert!(reverse_futility_prunes(Node::NonPv, 3, 74, true, 0));
-        assert!(!reverse_futility_prunes(Node::NonPv, 3, 73, true, 0));
+        // RFP_MARGIN is 32: 96 at depth 3, or 64 when improving.
+        assert!(reverse_futility_prunes(Node::NonPv, 3, 96, false, 0));
+        assert!(!reverse_futility_prunes(Node::NonPv, 3, 95, false, 0));
+        assert!(reverse_futility_prunes(Node::NonPv, 3, 64, true, 0));
+        assert!(!reverse_futility_prunes(Node::NonPv, 3, 63, true, 0));
     }
 
     #[test]
@@ -1415,10 +1415,10 @@ mod tests {
 
     #[test]
     fn see_pruning_threshold_falls_with_depth_and_good_noisy_history() {
-        assert_eq!(see_pruning_threshold(1, 0), -70);
-        assert_eq!(see_pruning_threshold(4, 0), -280);
-        assert_eq!(see_pruning_threshold(2, 6400), -212);
-        assert_eq!(see_pruning_threshold(3, -16384), -24);
+        assert_eq!(see_pruning_threshold(1, 0), -67);
+        assert_eq!(see_pruning_threshold(4, 0), -268);
+        assert_eq!(see_pruning_threshold(2, 6400), -206);
+        assert_eq!(see_pruning_threshold(3, -16384), -15);
     }
 
     #[test]
