@@ -272,15 +272,15 @@ mod tests {
 
     #[test]
     fn worked_examples_match_the_logarithmic_formulas() {
-        // floor(0.79 + ln(depth) * ln(move number) / 1.98) for quiet moves and
-        // floor(0.14 + ln(depth) * ln(move number) / 3.63) for noisy moves, worked by hand.
+        // floor(0.84 + ln(depth) * ln(move number) / 1.80) for quiet moves and
+        // floor(0.16 + ln(depth) * ln(move number) / 3.58) for noisy moves, worked by hand.
         for (late_move, depth, move_number, expected) in [
             (QUIET_BASE, 1, 30, 0),
             (QUIET_BASE, 2, 2, 1),
             (QUIET_BASE, 3, 4, 1),
             (QUIET_BASE, 10, 20, 4),
             (QUIET_BASE, 20, 40, 6),
-            (QUIET_BASE, 63, 63, 9),
+            (QUIET_BASE, 63, 63, 10),
             (NOISY_BASE, 1, 30, 0),
             (NOISY_BASE, 3, 4, 0),
             (NOISY_BASE, 4, 10, 1),
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn every_entry_matches_floating_point_away_from_rounding_boundaries() {
-        for (late_move, base, divisor) in [(QUIET_BASE, 0.79, 1.98), (NOISY_BASE, 0.14, 3.63)] {
+        for (late_move, base, divisor) in [(QUIET_BASE, 0.84, 1.80), (NOISY_BASE, 0.16, 3.58)] {
             for depth in 1..64 {
                 for move_number in 1..64 {
                     let exact =

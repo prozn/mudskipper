@@ -19,18 +19,18 @@ const GROUP_A: [(&str, i32, i32, i32); 6] = [
     ("ASPIRATION_DELTA", 12, 5, 50),
 ];
 
-/// Group B, as #94 lists it, with the defaults tuned in #97 (`HISTORY_DIVISOR` re-tuned
+/// Group B, as #94 lists it, with defaults tuned in #97 and #178 (`HISTORY_DIVISOR` re-tuned
 /// with group C): name, default, min and max.
 /// The reduction tables' bases and divisors are ×100. The history bonus parameters left
 /// the group when #98 split them into [`HISTORY_BONUS_AND_MALUS`].
 const GROUP_B: [(&str, i32, i32, i32); 7] = [
     ("HISTORY_DIVISOR", 7944, 2048, 16384),
-    ("QUIET_LMR_BASE", 79, 25, 150),
-    ("QUIET_LMR_DIVISOR", 198, 150, 350),
-    ("NOISY_LMR_BASE", 14, -50, 100),
-    ("NOISY_LMR_DIVISOR", 363, 200, 550),
-    ("VICTIM_WEIGHT", 16, 4, 48),
-    ("PROMOTION_DIVISOR", 11, 4, 30),
+    ("QUIET_LMR_BASE", 84, 25, 150),
+    ("QUIET_LMR_DIVISOR", 180, 150, 350),
+    ("NOISY_LMR_BASE", 16, -50, 100),
+    ("NOISY_LMR_DIVISOR", 358, 200, 550),
+    ("VICTIM_WEIGHT", 17, 4, 48),
+    ("PROMOTION_DIVISOR", 10, 4, 30),
 ];
 
 /// The history bonus and malus, split by #98 for quiet and noisy history, with the
@@ -200,10 +200,10 @@ fn setting_a_reduction_parameter_rebuilds_the_tables_until_it_is_restored() {
     const DEPTH: u32 = 8;
     // NOISY_LMR_BASE at its minimum checks that a negative base is accepted.
     const REDUCTION_PARAMS: [(&str, i32, i32); 4] = [
-        ("QUIET_LMR_BASE", 79, 150),
-        ("QUIET_LMR_DIVISOR", 198, 150),
-        ("NOISY_LMR_BASE", 14, -50),
-        ("NOISY_LMR_DIVISOR", 363, 200),
+        ("QUIET_LMR_BASE", 84, 150),
+        ("QUIET_LMR_DIVISOR", 180, 150),
+        ("NOISY_LMR_BASE", 16, -50),
+        ("NOISY_LMR_DIVISOR", 358, 200),
     ];
     let fresh = nodes_at_depth(&mut Engine::start(), DEPTH);
     let mut engine = Engine::start();

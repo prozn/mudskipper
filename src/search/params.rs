@@ -140,42 +140,35 @@ search_params! {
     /// more moves from reduction. Tuned by SPSA with group B (#97) and again with group C.
     HISTORY_DIVISOR: 7_944, 2_048..=16_384, c_end 600.0;
 
-    /// The base of the quiet late move reduction table, ×100: 0.79 plies, tuned by SPSA
-    /// (#97) from the 0.75 common among open-source engines at a similar stage. Raising it
-    /// reduces every quiet move more. Setting it rebuilds the reduction tables.
-    QUIET_LMR_BASE: 79, 25..=150, c_end 7.0;
+    /// The base of the quiet late move reduction table, ×100: 0.84 plies after SPSA
+    /// (#97, #178). Raising it reduces quiet moves more. Setting it rebuilds the tables.
+    QUIET_LMR_BASE: 84, 25..=150, c_end 7.0;
 
     /// The divisor of `ln(depth) * ln(move number)` in the quiet late move reduction
-    /// table, ×100: 1.98, tuned by SPSA (#97). Lowering it makes the reduction grow faster
+    /// table, ×100: 1.80 after SPSA (#97, #178). Lowering it makes the reduction grow faster
     /// with depth and move number. Setting it rebuilds the reduction tables.
-    QUIET_LMR_DIVISOR: 198, 150..=350, c_end 12.0;
+    QUIET_LMR_DIVISOR: 180, 150..=350, c_end 12.0;
 
-    /// The base of the noisy late move reduction table, ×100: 0.14 plies. Noisy moves are
-    /// forcing, so they are reduced less than quiet moves. SPSA (#97) kept the value
-    /// modelled on Weiss's capture table: the old quiet base of 0.75 scaled by the ratio of
-    /// Weiss's capture and quiet bases, 0.38 / 2.01, rounded to two decimal places. It may
-    /// go negative. Setting it rebuilds the reduction tables.
-    NOISY_LMR_BASE: 14, -50..=100, c_end 8.0;
+    /// The base of the noisy late move reduction table, ×100: 0.16 plies after SPSA
+    /// (#97, #178). Noisy moves are forcing, so they are reduced less than quiet moves.
+    /// The base may go negative. Setting it rebuilds the reduction tables.
+    NOISY_LMR_BASE: 16, -50..=100, c_end 8.0;
 
     /// The divisor of `ln(depth) * ln(move number)` in the noisy late move reduction
-    /// table, ×100: 3.63, tuned by SPSA (#97) from 3.65, the old quiet divisor of 2.25
-    /// scaled by the ratio of Weiss's capture and quiet divisors, 3.76 / 2.32, rounded to
-    /// two decimal places. Setting it rebuilds the reduction tables.
-    NOISY_LMR_DIVISOR: 363, 200..=550, c_end 18.0;
+    /// table, ×100: 3.58 after SPSA (#97, #178). Setting it rebuilds the reduction tables.
+    NOISY_LMR_DIVISOR: 358, 200..=550, c_end 18.0;
 
     /// What the victim's value is multiplied by in a noisy move's ordering score, setting
     /// how much noisy history it takes to put a capture above one of a more valuable
     /// victim. Raising it makes the victim count for more against history. With pawn = 100
-    /// and history bounded by 16384 it matches Obsidian's scale, where a full history is
-    /// worth about 10 pawns of victim value (`docs/research/capture-history.md`). SPSA
-    /// (#97) kept it.
-    VICTIM_WEIGHT: 16, 4..=48, c_end 2.0;
+    /// and history bounded by 16384, a full history is worth about 10 pawns of victim
+    /// value (`docs/research/capture-history.md`). Tuned by SPSA (#97, #178).
+    VICTIM_WEIGHT: 17, 4..=48, c_end 2.0;
 
-    /// What a promotion's weighted value is divided by in its ordering score. It keeps
-    /// promotions in the proportion to captures they had under MVV-LVA, so that a queen
-    /// promotion that captures nothing comes below a pawn capture at equal history. Tuned
-    /// by SPSA (#97).
-    PROMOTION_DIVISOR: 11, 4..=30, c_end 2.0;
+    /// What a promotion's weighted value is divided by in its ordering score. At equal
+    /// history, a non-capturing queen promotion scores below a pawn capture. Tuned by
+    /// SPSA (#97, #178).
+    PROMOTION_DIVISOR: 10, 4..=30, c_end 2.0;
 
     /// Bonus per ply of depth in quiet history for a quiet move that causes a beta cutoff,
     /// before the cap. Raising it makes deep cutoffs count for more than shallow ones and
